@@ -77,6 +77,7 @@ type App struct {
 	settingsMu     sync.Mutex
 	settingsLoaded bool
 	appSettings    settings.Settings
+	molePathStale  bool
 	chooseFolderFn func(context.Context) (string, error)
 	chooseFileFn   func(context.Context) (string, error)
 	openPathFn     func(string) error

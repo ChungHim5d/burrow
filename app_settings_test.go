@@ -315,6 +315,8 @@ func TestMoleInfoTypesAndChooseLocation(t *testing.T) {
 	h.app.validateMoleFn = func(context.Context, string) error { return errors.New("not mo") }
 	if _, err := h.app.ChooseMoleLocation(); err == nil || !strings.Contains(err.Error(), "did not answer as Mole") {
 		t.Fatalf("invalid choose err = %v", err)
+	} else if strings.Contains(err.Error(), "not mo") || strings.Contains(err.Error(), "mole:") || strings.Contains(err.Error(), "%") {
+		t.Fatalf("bad-file error is technical, not plain words: %q", err.Error())
 	}
 	if h.app.ensureSettingsLoaded().MolePath != "" {
 		t.Fatal("invalid Mole path was saved")
@@ -337,7 +339,7 @@ func TestMoleInfoTypesAndChooseLocation(t *testing.T) {
 		t.Fatalf("client path = %q, %v", p, err)
 	}
 	st := h.app.GetSettings()
-	if st.Mole.Found != "Chosen in Settings" || st.Mole.Install != "Other" {
+	if st.Mole.Found != "Chosen manually in Settings" || st.Mole.Install != "Other" {
 		t.Fatalf("mole info after choose = %+v", st.Mole)
 	}
 	// Default validator refuses a missing file without running mo.
@@ -511,5 +513,168 @@ func TestCheckUpdateRespectsDailySwitch(t *testing.T) {
 	st = h.app.CheckUpdate(true)
 	if st.Notice == nil || st.Notice.Available != "1.49.0" || fetches != 1 {
 		t.Fatalf("Check now with daily off: %+v fetches=%d", st.Notice, fetches)
+	}
+}
+
+func TestStaleMolePathIsRevalidatedAtLoad(t *testing.T) {
+	h := newSettingsHarness(t)
+	stale := filepath.Join(t.TempDir(), "gone", "mo.exe")
+	if err := os.MkdirAll(filepath.Dir(h.settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"theme":"dark","glass":true,"start":"status","defaultDrive":"C","dailyCheck":true,"molePath":` + strconvQuote(stale) + `}`
+	if err := os.WriteFile(h.settings, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	defer a.stopAll()
+	a.settingsPath = h.settings
+	a.iconsDir = h.icons
+	a.windowsDrive = "C"
+	var checked string
+	a.validateMoleFn = func(_ context.Context, p string) error {
+		checked = p
+		return errors.New("gone")
+	}
+	a.moVersionFn = func(context.Context) (mole.VersionInfo, error) {
+		return mole.VersionInfo{Raw: "Mole version 1.48.0"}, nil
+	}
+	got := a.ensureSettingsLoaded()
+	if checked != stale {
+		t.Fatalf("saved path was not re-validated: checked %q", checked)
+	}
+	if got.MolePath != "" {
+		t.Fatalf("stale MolePath kept: %q", got.MolePath)
+	}
+	if a.client.MoPath != "" {
+		t.Fatalf("client still uses stale path: %q", a.client.MoPath)
+	}
+	// The corrected file no longer carries the dead path.
+	saved, err := os.ReadFile(h.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "molePath") {
+		t.Fatalf("settings file still has stale molePath: %s", saved)
+	}
+	info := a.GetSettings().Mole
+	if !strings.Contains(info.Found, "Saved location no longer works") {
+		t.Fatalf("Mole panel does not mention stale location: %+v", info)
+	}
+	if info.Path == stale {
+		t.Fatalf("still reporting stale path: %+v", info)
+	}
+
+	// A saved path that still works is kept and reported as chosen manually.
+	good := filepath.Join(t.TempDir(), "mo.exe")
+	if err := os.WriteFile(good, []byte("mo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.settings, []byte(`{"molePath":`+strconvQuote(good)+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := NewApp()
+	defer b.stopAll()
+	b.settingsPath = h.settings
+	b.windowsDrive = "C"
+	b.validateMoleFn = func(_ context.Context, p string) error {
+		if p != good {
+			return errors.New("wrong path")
+		}
+		return nil
+	}
+	b.moVersionFn = func(context.Context) (mole.VersionInfo, error) {
+		return mole.VersionInfo{Raw: "Mole version 1.48.0"}, nil
+	}
+	if info := b.GetSettings().Mole; info.Found != "Chosen manually in Settings" || info.Path != good {
+		t.Fatalf("valid saved path info = %+v", info)
+	}
+	if b.client.MoPath != good {
+		t.Fatalf("client path = %q, want %q", b.client.MoPath, good)
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func TestSelectingNonDefaultDriveNeverAutoScans(t *testing.T) {
+	h := newSettingsHarness(t)
+	a := h.app
+	h.drives = []appview.DriveInfo{
+		drive("C", "Windows", appview.DriveWindows, 1000, 400),
+		drive("D", "Data", appview.DriveFixed, 2000, 500),
+	}
+	a.disk = appview.NewDiskHub(func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
+		h.mu.Lock()
+		h.analyses = append(h.analyses, path)
+		h.mu.Unlock()
+		return mole.AnalyzeResult{
+			ScanStatus: mole.Opt[string]{Value: mole.ScanComplete, OK: true},
+			Path:       mole.Opt[string]{Value: path, OK: true},
+		}, nil
+	}, func() ([]appview.DriveInfo, error) { return a.drivesFn() }, "C", filepath.Join(t.TempDir(), "disk-cache.json"))
+
+	// Opening on the default drive offers auto-scan, but nothing runs yet.
+	p := a.GetDisk()
+	if p.Target.Letter != "C" || !p.CanAutoScan {
+		t.Fatalf("default open = %+v canAuto=%v", p.Target, p.CanAutoScan)
+	}
+	if len(h.analyses) != 0 {
+		t.Fatal("GetDisk started a scan by itself")
+	}
+	// Picking a non-default local drive that was never scanned must not start
+	// a scan and must not offer to auto-scan it.
+	p, err := a.SelectDrive("D")
+	if err != nil {
+		t.Fatalf("SelectDrive D: %v", err)
+	}
+	if p.Target.Letter != "D" {
+		t.Fatalf("target = %+v, want D", p.Target)
+	}
+	if p.CanAutoScan || p.Scan.Scanning {
+		t.Fatalf("picking D offered or started a scan: canAuto=%v scan=%+v", p.CanAutoScan, p.Scan)
+	}
+	// Even after polling, the picked drive stays un-scanned until Scan is clicked.
+	for i := 0; i < 5; i++ {
+		time.Sleep(20 * time.Millisecond)
+		p = a.GetDisk()
+		if p.CanAutoScan || p.Scan.Scanning {
+			t.Fatalf("poll %d auto-scanned picked drive: canAuto=%v scan=%+v", i, p.CanAutoScan, p.Scan)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.analyses) != 0 {
+		t.Fatalf("picking non-default drive started analysis: %v", h.analyses)
+	}
+}
+
+func TestChooseFolderRefusesNetworkPathsPlainly(t *testing.T) {
+	h := newSettingsHarness(t)
+	a := h.app
+	a.disk = appview.NewDiskHub(func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
+		h.mu.Lock()
+		h.analyses = append(h.analyses, path)
+		h.mu.Unlock()
+		return mole.AnalyzeResult{}, nil
+	}, func() ([]appview.DriveInfo, error) { return a.drivesFn() }, "C", "")
+	before := a.GetDisk().Target
+	for _, bad := range []string{`\\server\share\folder`, `\\?\C:\Folder`, `\\.\C:\Folder`, `C:\Folder.`, `C:\Folder:stream`} {
+		a.chooseFolderFn = func(context.Context) (string, error) { return bad, nil }
+		p, err := a.ChooseFolder()
+		if err == nil {
+			t.Fatalf("bad folder %q accepted", bad)
+		}
+		if p.Target.ID != before.ID {
+			t.Fatalf("bad folder %q changed target", bad)
+		}
+		if strings.Contains(err.Error(), "mole:") || strings.Contains(err.Error(), "%") {
+			t.Fatalf("bad folder error is technical: %q", err.Error())
+		}
+	}
+	if len(h.analyses) != 0 {
+		t.Fatalf("bad folders started a scan: %v", h.analyses)
 	}
 }

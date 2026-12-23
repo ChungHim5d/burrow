@@ -147,8 +147,16 @@ func Load(path, windowsDrive string) Settings {
 	return s
 }
 
+// isNull reports whether raw is JSON null (or missing). json.Unmarshal into a
+// plain string or bool treats null as a no-op and returns no error, so null
+// must be rejected here or it would overwrite a default with "" / false.
+func isNull(raw json.RawMessage) bool {
+	t := strings.TrimSpace(string(raw))
+	return t == "" || t == "null"
+}
+
 func decodeString(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 {
+	if isNull(raw) {
 		return "", false
 	}
 	var v string
@@ -159,7 +167,7 @@ func decodeString(raw json.RawMessage) (string, bool) {
 }
 
 func decodeBool(raw json.RawMessage) (bool, bool) {
-	if len(raw) == 0 {
+	if isNull(raw) {
 		return false, false
 	}
 	var v bool

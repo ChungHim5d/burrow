@@ -383,18 +383,80 @@ func (h *DiskHub) SelectDrive(letter string) (DiskPayload, error) {
 	return h.Payload(), nil
 }
 
+// Errors for a chosen folder that Burrow will not scan, written in plain words.
+var (
+	ErrFolderNetwork   = errors.New("That folder is on a network path. Burrow can only scan folders on this PC.")
+	ErrFolderPathShape = errors.New("That folder name is not a normal folder on this PC. Pick a folder on a local drive.")
+	ErrFolderNotFound  = errors.New("That folder could not be found.")
+)
+
+// ValidateScanFolder checks a chosen folder before Burrow scans it. It accepts
+// only a plain absolute folder on a local drive: no UNC/network shares, no
+// device paths (\\.\ and \\?\), no trailing dots or spaces and no alternate
+// data streams (a colon inside a folder name). A folder on a drive listed as
+// a network drive is refused too. The returned path is cleaned.
+func ValidateScanFolder(path string, drives []DriveInfo) (clean string, err error) {
+	p := path
+	if strings.TrimSpace(p) == "" {
+		return "", ErrFolderNotFound
+	}
+	// UNC shares (\\server\share), forward-slash shares (//server/share) and
+	// device paths (\\.\, \\?\, \\?\UNC) all start with two separators.
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) || strings.HasPrefix(p, `\/`) || strings.HasPrefix(p, `/\`) {
+		return "", ErrFolderNetwork
+	}
+	if len(p) < 3 || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
+		return "", ErrFolderPathShape
+	}
+	c := p[0]
+	if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+		return "", ErrFolderPathShape
+	}
+	letter := string(c)
+	if c >= 'a' && c <= 'z' {
+		letter = string(c - ('a' - 'A'))
+	}
+	rest := p[3:]
+	parts := strings.FieldsFunc(rest, func(r rune) bool { return r == '\\' || r == '/' })
+	// Reject empty middle or trailing separators written as "C:\\Foo\\"?
+	// Plain "C:\\Foo\\" is harmless, so only the parts themselves are checked.
+	for _, part := range parts {
+		if part == "." || part == ".." {
+			return "", ErrFolderPathShape
+		}
+		if strings.Contains(part, ":") {
+			return "", ErrFolderPathShape // alternate data stream or colon in a name
+		}
+		if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+			return "", ErrFolderPathShape // Windows would silently drop the dot/space
+		}
+	}
+	if d, ok := FindDrive(drives, letter); ok && d.Type == DriveNetwork {
+		return "", ErrFolderNetwork
+	}
+	// Clean only after the checks: cleaning would strip the very trailing dots
+	// and device prefixes that must be refused.
+	return filepath.Clean(p), nil
+}
+
 // ChooseFolder switches to a folder chosen through Burrow's folder dialog.
 // The path comes from Go (the dialog), is re-validated here, and is kept
 // under an id; the frontend only sees the id. No scan starts by itself.
 func (h *DiskHub) ChooseFolder(path string) (DiskPayload, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
+	if strings.TrimSpace(path) == "" {
 		return h.Payload(), nil
 	}
-	clean := filepath.Clean(path)
+	h.mu.Lock()
+	h.ensureOpenLocked()
+	drives := h.driveSnapshot()
+	h.mu.Unlock()
+	clean, verr := ValidateScanFolder(path, drives)
+	if verr != nil {
+		return h.Payload(), verr
+	}
 	info, err := os.Stat(clean)
 	if err != nil || !info.IsDir() {
-		return h.Payload(), errors.New("That folder could not be found.")
+		return h.Payload(), ErrFolderNotFound
 	}
 	h.mu.Lock()
 	h.ensureOpenLocked()

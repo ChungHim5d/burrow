@@ -75,6 +75,34 @@ func TestLoadFallsBackPerField(t *testing.T) {
 	}
 }
 
+func TestLoadNullFieldsKeepDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	// Every field null: nothing may turn a default off or empty.
+	if err := os.WriteFile(path, []byte(`{"theme":null,"glass":null,"start":null,"defaultDrive":null,"dailyCheck":null,"molePath":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, "C"); got != Default("C") {
+		t.Fatalf("all-null = %+v, want defaults", got)
+	}
+	// dailyCheck null alone must stay true (on), not become false (off).
+	if err := os.WriteFile(path, []byte(`{"dailyCheck":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := Load(path, "C"); !got.DailyCheck || got != Default("C") {
+		t.Fatalf("dailyCheck null = %+v, want dailyCheck true and defaults", got)
+	}
+	// Non-boolean values for dailyCheck also keep the default.
+	for _, raw := range []string{`{"dailyCheck":""}`, `{"dailyCheck":"false"}`, `{"dailyCheck":0}`, `{"dailyCheck":[]}`} {
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := Load(path, "C"); !got.DailyCheck {
+			t.Fatalf("%s = %+v, want dailyCheck default true", raw, got)
+		}
+	}
+}
+
 func TestSaveRoundTripAtomicAndResetIcons(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Burrow", "settings.json")

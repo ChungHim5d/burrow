@@ -21,6 +21,10 @@ body.noglass .glass { --lens: none; --frost: 0px; --glass-a: .9; }
 .pbtn.main { background: var(--acc); color: var(--on); box-shadow: none; }
 .pbtn.danger { background: #b3261e; color: #fff; box-shadow: none; }
 [data-theme=dark] .pbtn.danger { background: #f2b8b5; color: #3a0a07; }
+/* Keep the solid red (and dark coral) on hover; the generic .pbtn:hover rule
+   is more specific and would otherwise wash the background out behind white text. */
+.pbtn.danger:hover:not(:disabled) { background: #9c1f18; color: #fff; }
+[data-theme=dark] .pbtn.danger:hover:not(:disabled) { background: #f7cecb; color: #3a0a07; }
 .pbtn:disabled { color: var(--mut); }
 .linkbtn { padding: 0; border: 0; background: none; font-weight: 500; color: var(--acc); min-height: 32px; }
 

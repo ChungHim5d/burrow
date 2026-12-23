@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +89,25 @@ func kindLabel(k update.Kind) string {
 	return "Other"
 }
 
+// validMolePath re-checks a saved mo.exe location by running only `mo --version`.
+func (a *App) validMolePath(path string) bool {
+	validate := a.validateMoleFn
+	if validate == nil {
+		validate = defaultValidateMole
+	}
+	parent := a.rootCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	return validate(ctx, path) == nil
+}
+
+// ensureSettingsLoaded loads settings once. A saved Mole location is checked
+// again at load: if it no longer works, Burrow clears it, saves the corrected
+// file, goes back to finding Mole on its own and remembers why for the Mole
+// panel.
 func (a *App) ensureSettingsLoaded() settings.Settings {
 	a.settingsMu.Lock()
 	defer a.settingsMu.Unlock()
@@ -97,17 +115,38 @@ func (a *App) ensureSettingsLoaded() settings.Settings {
 		a.settingsLoaded = true
 		a.appSettings = settings.Load(a.settingsPath, a.windowsDrive)
 		if a.appSettings.MolePath != "" {
-			a.client.SetMoPath(a.appSettings.MolePath)
+			if a.validMolePath(a.appSettings.MolePath) {
+				a.client.SetMoPath(a.appSettings.MolePath)
+			} else {
+				a.molePathStale = true
+				a.appSettings.MolePath = ""
+				a.client.SetMoPath("")
+				if a.settingsPath != "" {
+					_ = settings.Save(a.settingsPath, a.appSettings)
+				}
+			}
 		}
 	}
 	return a.appSettings
 }
 
+// molePathWasStale reports whether the saved Mole location failed at load.
+func (a *App) molePathWasStale() bool {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	return a.molePathStale
+}
+
 func (a *App) moleInfo(ctx context.Context) MoleInfo {
 	info := MoleInfo{Version: "Unknown"}
+	cur := a.ensureSettingsLoaded()
+	stale := a.molePathWasStale()
 	path, err := a.client.Path()
 	if err != nil || path == "" {
 		info.Found = "Not found"
+		if stale {
+			info.Found = "Saved location no longer works"
+		}
 		info.Install = "Other"
 		return info
 	}
@@ -128,8 +167,10 @@ func (a *App) moleInfo(ctx context.Context) MoleInfo {
 		return statErr == nil && st.IsDir()
 	}
 	info.Install = kindLabel(update.DetectKind(path, raw, isDir))
-	if a.ensureSettingsLoaded().MolePath != "" {
-		info.Found = "Chosen in Settings"
+	if cur.MolePath != "" {
+		info.Found = "Chosen manually in Settings"
+	} else if stale {
+		info.Found = "Saved location no longer works, found on its own"
 	} else {
 		info.Found = "Found on its own"
 	}
@@ -194,6 +235,7 @@ func (a *App) ResetSettings() (SettingsState, error) {
 	a.settingsMu.Lock()
 	a.appSettings = def
 	a.settingsLoaded = true
+	a.molePathStale = false
 	a.settingsMu.Unlock()
 	a.client.SetMoPath("")
 	a.disk.SetDefaultDrive(def.DefaultDrive)
@@ -212,7 +254,7 @@ func defaultValidateMole(ctx context.Context, path string) error {
 	c.SetMoPath(path)
 	info, err := c.Version(ctx)
 	if err != nil {
-		return err
+		return errors.New("it did not answer")
 	}
 	if !info.Version.OK {
 		return errors.New("it did not report a Mole version")
@@ -236,7 +278,7 @@ func (a *App) ChooseMoleLocation() (SettingsState, error) {
 	err = a.validateMoleFn(vctx, path)
 	cancel()
 	if err != nil {
-		return a.GetSettings(), fmt.Errorf("That file did not answer as Mole: %v", err)
+		return a.GetSettings(), errors.New("That file did not answer as Mole. Pick the mo.exe file from the folder where Mole is installed.")
 	}
 	cur := a.ensureSettingsLoaded()
 	cur.MolePath = path
@@ -249,6 +291,7 @@ func (a *App) ChooseMoleLocation() (SettingsState, error) {
 	}
 	a.appSettings = cur
 	a.settingsLoaded = true
+	a.molePathStale = false
 	a.settingsMu.Unlock()
 	a.client.SetMoPath(path)
 	// The status watch restarts with the new mo.exe path.
