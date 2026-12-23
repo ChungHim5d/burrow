@@ -1,0 +1,176 @@
+// Package mole runs Mole's mo command safely and parses its output.
+//
+// Only read-only commands are wrapped. There is no function that deletes
+// files, and arguments are always passed as a list, never a shell string.
+package mole
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ErrNotInstalled is returned when mo.exe cannot be found or started.
+var ErrNotInstalled = errors.New("mole: Mole is not installed")
+
+// ErrTimeout is returned when a command runs past its time limit.
+var ErrTimeout = errors.New("mole: command timed out")
+
+// Default time limits per command.
+const (
+	DefaultVersionTimeout = 15 * time.Second
+	DefaultHistoryTimeout = 30 * time.Second
+	DefaultListTimeout    = 60 * time.Second
+	DefaultAnalyzeTimeout = 5 * time.Minute
+	DefaultCleanTimeout   = 5 * time.Minute
+	DefaultStatusInterval = 2 * time.Second
+	DefaultStatusIdle     = 15 * time.Second
+)
+
+// Finder hooks, replaced in tests to simulate a missing or installed mo.
+var (
+	lookPath    = exec.LookPath
+	getenv      = os.Getenv
+	userHomeDir = os.UserHomeDir
+)
+
+// FindMo locates mo.exe on PATH, then in Scoop's shims folder, then in
+// %LOCALAPPDATA%\Programs\mole-cli.
+func FindMo() (string, error) {
+	if p, err := lookPath("mo.exe"); err == nil {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		return p, nil
+	}
+
+	var candidates []string
+	if scoop := getenv("SCOOP"); scoop != "" {
+		candidates = append(candidates, filepath.Join(scoop, "shims", "mo.exe"))
+	}
+	if home, err := userHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, "scoop", "shims", "mo.exe"))
+	}
+	if local := getenv("LOCALAPPDATA"); local != "" {
+		candidates = append(candidates, filepath.Join(local, "Programs", "mole-cli", "mo.exe"))
+	}
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && !info.IsDir() {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("%w: mo.exe not found on PATH, in Scoop shims, or in %%LOCALAPPDATA%%\\Programs\\mole-cli", ErrNotInstalled)
+}
+
+// Client runs whitelisted mo commands. The zero value locates mo.exe with
+// FindMo and uses the default time limits.
+type Client struct {
+	// MoPath overrides mo.exe discovery. Empty means FindMo is used.
+	MoPath string
+	// Timeout, when non-zero, overrides the per-command time limit.
+	Timeout time.Duration
+	// StatusInterval is the default watch interval; zero means 2s.
+	StatusInterval time.Duration
+	// StatusIdleTimeout stops a watch stream when no line arrives in time.
+	// Zero means the larger of 15s and three watch intervals.
+	StatusIdleTimeout time.Duration
+	// CleanListPath overrides the default clean-list.txt location (for tests).
+	CleanListPath string
+	// ExtraEnv is appended to the inherited environment (for tests).
+	ExtraEnv []string
+	// Now is the clock used for the clean-list freshness check.
+	Now func() time.Time
+}
+
+func (c *Client) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Client) timeout(def time.Duration) time.Duration {
+	if c.Timeout > 0 {
+		return c.Timeout
+	}
+	return def
+}
+
+// resolve returns the mo.exe path or ErrNotInstalled.
+func (c *Client) resolve() (string, error) {
+	if c.MoPath != "" {
+		if info, err := os.Stat(c.MoPath); err != nil || info.IsDir() {
+			return "", fmt.Errorf("%w: %s", ErrNotInstalled, c.MoPath)
+		}
+		return c.MoPath, nil
+	}
+	return FindMo()
+}
+
+// timeoutError matches both ErrTimeout and context.DeadlineExceeded.
+type timeoutError struct {
+	command string
+	limit   time.Duration
+}
+
+func (e *timeoutError) Error() string {
+	return fmt.Sprintf("mole: %s: timed out after %s", e.command, e.limit)
+}
+
+func (e *timeoutError) Unwrap() []error {
+	return []error{ErrTimeout, context.DeadlineExceeded}
+}
+
+// newCommand prepares a hidden child process for mo.
+func (c *Client) newCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Args = append([]string{path}, args...)
+	cmd.SysProcAttr = hiddenProcAttr()
+	if len(c.ExtraEnv) > 0 {
+		cmd.Env = append(os.Environ(), c.ExtraEnv...)
+	}
+	cmd.Cancel = func() error {
+		killTree(cmd.Process)
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
+}
+
+// run executes one command and returns stdout. Cancellation kills the whole
+// process tree.
+func (c *Client) run(ctx context.Context, command string, defTimeout time.Duration, args ...string) ([]byte, error) {
+	path, err := c.resolve()
+	if err != nil {
+		return nil, err
+	}
+	limit := c.timeout(defTimeout)
+	runCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	cmd := c.newCommand(runCtx, path, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err != nil {
+		switch {
+		case errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+			return nil, &timeoutError{command: command, limit: limit}
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("mole: %s: %w", command, ctx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return nil, fmt.Errorf("mole: %s: %w: %s", command, err, msg)
+		}
+		return nil, fmt.Errorf("mole: %s: %w", command, err)
+	}
+	return stdout.Bytes(), nil
+}

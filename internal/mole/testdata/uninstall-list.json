@@ -1,0 +1,52 @@
+[
+    {
+        "name": "\u793a\u4f8b\u5e94\u7528 \u4e00",
+        "id": "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Example\\App1",
+        "source": "Registry",
+        "version": "1.0.0",
+        "publisher": "示例公司",
+        "path": "C:\\Program Files\\示例应用一",
+        "size": "12.5MB",
+        "size_bytes": 13107200
+    },
+    {
+        "name": "Beispiel-App",
+        "id": "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Example\\App2",
+        "source": "Registry",
+        "version": null,
+        "publisher": null,
+        "path": "C:\\Program Files\\Beispiel",
+        "size": "1.0GB",
+        "size_bytes": 1073741824
+    },
+    {
+        "name": "サンプルツール",
+        "id": "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Example\\App3",
+        "source": "Registry",
+        "version": "2.0",
+        "publisher": "サンプル社",
+        "path": "C:\\Program Files\\サンプル",
+        "size": "12.0MB",
+        "size_bytes": null
+    },
+    {
+        "name": "Café Manager",
+        "id": "registry:HKEY_CURRENT_USER\\SOFTWARE\\Example\\App4",
+        "source": "Registry",
+        "version": "1.2.3",
+        "publisher": "Éditeur Exemple",
+        "path": "C:\\Users\\demo\\AppData\\Local\\CafeManager",
+        "size": "500KB",
+        "size_bytes": 512000
+    },
+    {
+        "name": "Приложение",
+        "id": "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Example\\App5",
+        "source": "Registry",
+        "version": null,
+        "publisher": null,
+        "path": "C:\\Program Files\\Приложение",
+        "size": "750KB",
+        "size_bytes": 768000
+    }
+]

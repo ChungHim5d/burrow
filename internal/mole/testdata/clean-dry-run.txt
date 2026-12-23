@@ -1,0 +1,34 @@
+[1;35mClean Your Windows[0m
+
+[33mDry Run Mode[0m - Preview only, no deletions
+
+[0;34m⚙[0m Example OS | Free space: 100.00GB
+
+[1;35m➤ User essentials[0m
+  [0;33m○ [0m临时文件 (>7d old) [0;33m(3 items, 7.4MB dry)[0m
+  [0;33m○ [0m错误报告 [0;33m(1 item, 53.9MB dry)[0m
+  [0;33m○ [0m错误报告 [0;33m(1 item, 51.9MB dry)[0m
+  [0;33m○ [0m旧日志 [0;33m(2 items, 484KB dry)[0m
+
+[1;35m➤ Browser caches[0m
+  [0;33m○ [0mブラウザー キャッシュ [0;33m(1 item, 55.3MB dry)[0m
+  [0;33m○ [0mブラウザー コードキャッシュ [0;33m(2 items, 11.8MB dry)[0m
+
+[1;35m➤ Applications[0m
+  [0;33m○ [0m应用缓存 [0;33m(1 item, 40KB dry)[0m
+  [0;33m○ [0m应用缓存 [0;33m(1 item, 60KB dry)[0m
+  [0;33m○ [0m示例缓存 [0;33m(925KB dry)[0m
+
+[1;35m➤ Developer tools[0m
+  [0;33m○ [0m示例工具缓存
+
+[1;35m➤ System cleanup[0m
+  [0;32m✓ [0mNothing to tidy
+
+======================================================================
+[0;34mDry run complete - no changes made[0m
+Potential space: [0;32m181.8MB[0m | Items: 13
+Free space: 100.00GB
+Detailed file list: C:\Users\demo\.config\mole\clean-list.txt
+======================================================================
+

@@ -1,0 +1,50 @@
+{
+  "scan_status": "partial",
+  "path": "C:\\Data",
+  "overview": false,
+  "entries": [
+    {
+      "scan_status": "complete",
+      "name": "文档",
+      "path": "C:\\Data\\文档",
+      "size": 1048576,
+      "is_dir": true
+    },
+    {
+      "scan_status": "partial",
+      "name": "Bilder",
+      "path": "C:\\Data\\Bilder",
+      "size": 2097152,
+      "is_dir": true
+    },
+    {
+      "scan_status": "complete",
+      "name": "notes.txt",
+      "path": "C:\\Data\\notes.txt",
+      "size": 1234,
+      "is_dir": false,
+      "last_access": "2026-01-01T00:00:00Z"
+    },
+    {
+      "scan_status": "complete",
+      "name": "データ.bin",
+      "path": "C:\\Data\\データ.bin",
+      "size": 4096,
+      "is_dir": false
+    }
+  ],
+  "large_files": [
+    {
+      "name": "archive.bin",
+      "path": "C:\\Data\\archive.bin",
+      "size": 1048576
+    },
+    {
+      "name": "動画.mp4",
+      "path": "C:\\Data\\動画.mp4",
+      "size": 2097152
+    }
+  ],
+  "total_size": 3146978,
+  "total_files": 12
+}

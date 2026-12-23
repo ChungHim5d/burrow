@@ -1,0 +1,6 @@
+Mole version 1.48.0
+Windows: Example OS 1.0
+Architecture: AMD64
+PowerShell: 0.0.0
+Disk Free: 100.00GB
+Install: Example

@@ -1,0 +1,21 @@
+[
+  {
+    "name": "示例应用 一",
+    "id": "registry:HKEY_LOCAL_MACHINE\\SOFTWARE\\Example\\App1",
+    "source": "Registry",
+    "version": null,
+    "publisher": null,
+    "size": null,
+    "size_bytes": null
+  },
+  {
+    "name": "Café Manager",
+    "id": "registry:HKEY_CURRENT_USER\\SOFTWARE\\Example\\App4",
+    "source": "Registry",
+    "version": "1.2.3",
+    "publisher": "Éditeur Exemple",
+    "path": "C:\\Users\\demo\\AppData\\Local\\CafeManager",
+    "size": "500KB",
+    "size_bytes": 512000
+  }
+]

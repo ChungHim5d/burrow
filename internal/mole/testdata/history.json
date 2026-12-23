@@ -1,0 +1,48 @@
+{
+  "logs": {
+    "operations": "C:\\Users\\demo\\.config\\mole\\operations.log"
+  },
+  "limit": 200,
+  "sessions": [
+    {
+      "command": "clean --dry-run",
+      "run_id": "run-0001",
+      "started_at": "2026-01-02 03:04:05",
+      "operation_count": 3,
+      "actions": {
+        "removed": 1,
+        "recycled": 0,
+        "uninstalled": 0,
+        "skipped": 1,
+        "failed": 0,
+        "other": 1
+      }
+    }
+  ],
+  "operations": [
+    {
+      "timestamp": "2026-01-02 03:04:06",
+      "command": "clean --dry-run",
+      "run_id": "run-0001",
+      "action": "removed",
+      "path": "C:\\Users\\demo\\AppData\\Local\\Temp\\sample.tmp",
+      "detail": "4KB"
+    },
+    {
+      "timestamp": "2026-01-02 03:04:07",
+      "command": "clean --dry-run",
+      "run_id": "run-0001",
+      "action": "skipped",
+      "path": "C:\\Users\\demo\\AppData\\Local\\Temp\\busy.tmp",
+      "detail": "in use"
+    },
+    {
+      "timestamp": "2026-01-02 03:04:08",
+      "command": "clean --dry-run",
+      "run_id": "run-0001",
+      "action": "other",
+      "path": "C:\\Users\\demo\\AppData\\Local\\Temp\\misc.tmp",
+      "detail": ""
+    }
+  ]
+}

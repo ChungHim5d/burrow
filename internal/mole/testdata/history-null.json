@@ -1,0 +1,36 @@
+{
+  "logs": {
+    "operations": "C:\\Users\\demo\\.config\\mole\\operations.log"
+  },
+  "limit": 200,
+  "sessions": [
+    {
+      "command": "clean --dry-run",
+      "run_id": "run-0002",
+      "started_at": "2026-01-02 04:00:00",
+      "operation_count": null,
+      "actions": null
+    },
+    {
+      "command": "clean --dry-run",
+      "run_id": "run-0003",
+      "started_at": "2026-01-02 05:00:00",
+      "operation_count": 1,
+      "actions": {
+        "removed": null,
+        "other": 1,
+        "unknown_extra": 7
+      }
+    }
+  ],
+  "operations": [
+    {
+      "timestamp": "2026-01-02 05:00:01",
+      "command": "clean --dry-run",
+      "run_id": "run-0003",
+      "action": "other",
+      "path": null,
+      "detail": "预览"
+    }
+  ]
+}

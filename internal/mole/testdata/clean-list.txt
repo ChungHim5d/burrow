@@ -1,0 +1,17 @@
+# Mole Cleanup Preview - 2026-01-02 03:04:05
+#
+# How to protect files:
+# 1. Copy any path below to C:\Users\demo\.config\mole\whitelist.txt
+# 2. Run: mo clean --whitelist
+#
+
+# 临时文件 (>7d old)
+C:\Users\demo\AppData\Local\Temp\sample-1.tmp
+C:\Users\demo\AppData\Local\Temp\sample-2.tmp
+
+# 应用缓存
+C:\Users\demo\AppData\Local\SampleApp\Cache
+C:\Users\demo\AppData\Local\ExampleApp\Cache
+
+# 浏览器缓存
+C:\Users\demo\AppData\Local\SampleBrowser\GPUCache

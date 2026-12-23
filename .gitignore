@@ -20,3 +20,6 @@ internal/mole/testdata/raw/
 .claude/settings.local.json
 Thumbs.db
 desktop.ini
+
+# Local check reports
+checks/
