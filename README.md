@@ -8,7 +8,7 @@ A calm Windows desktop front-end for [Mole](https://github.com/tw93/Mole), the c
 ![Version](https://img.shields.io/badge/version-0.2.0-blue)
 ![Built with](https://img.shields.io/badge/built%20with-Go%20%2B%20Wails%20v2-00ADD8)
 
-> **Real actions need your click.** Burrow previews `mo clean --dry-run` first; a real `mo clean` (no extra flags), an app's own uninstaller, or a move to the Recycle Bin only starts after you confirm. Nothing runs in the background or without asking. See [Safety model](#safety-model).
+> **Real actions need your click.** Burrow previews `mo clean --dry-run` first; a real `mo clean` (no extra flags), an app's own uninstaller, or a move to the Recycle Bin only starts after you confirm. Nothing is removed without asking. While the window is open Burrow does read-only work on its own: `mo status --watch` for the Status page (paused when minimised) and, if left on in Settings, a once-a-day check for a Mole update (it never installs one without your click). See [Safety model](#safety-model).
 >
 > **Unofficial.** Burrow is not affiliated with or endorsed by Mole or its author. It contains none of Mole's code, logo or artwork; it drives the `mo.exe` you install yourself.
 

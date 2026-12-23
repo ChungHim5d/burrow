@@ -72,7 +72,7 @@ dialog.ask .what li { display: flex; justify-content: space-between; gap: 12px; 
 
 /* Largest files: scrolling list inside one panel, "Show in folder" on each row */
 .big-list { padding: 6px 14px; overflow: auto; min-height: 0; scrollbar-width: thin; }
-.frow { display: grid; grid-template-columns: 28px 36px minmax(0, 1fr) 84px auto; align-items: center; gap: 14px; min-height: 60px; padding: 0 16px; border-bottom: 1px solid var(--hair); }
+.frow { display: grid; grid-template-columns: 28px 36px minmax(0, 1fr) 84px auto; align-items: center; gap: 14px; min-height: 60px; padding: 8px 16px; border-bottom: 1px solid var(--hair); }
 .frow:last-child { border: 0; }
 .frow .rank { font-size: 13px; color: var(--mut); text-align: right; }
 .frow .grow { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -99,7 +99,7 @@ dialog.ask .what li { display: flex; justify-content: space-between; gap: 12px; 
 .tabs { align-self: flex-start; margin-top: -14px; }
 
 @media (max-width: 1100px) {
-  .frow { grid-template-columns: 36px minmax(0, 1fr) 72px auto; gap: 12px; padding: 0 10px; } .frow .rank { display: none; }
+  .frow { grid-template-columns: 36px minmax(0, 1fr) 72px auto; gap: 12px; padding: 8px 10px; } .frow .rank { display: none; }
   .pick { padding: 4px 22px; } .busy { padding: 24px 26px; }
   .flowhead h1 { font-size: 34px; }
   .row .keep { padding: 0 12px; }
@@ -115,3 +115,9 @@ dialog.ask .what li { display: flex; justify-content: space-between; gap: 12px; 
 .path bdi { unicode-bidi: isolate; direction: ltr; }
 /* .glass sets position:relative, which would pin the dialog top-left; keep it centred */
 dialog.ask { position: fixed; inset: 0; margin: auto; height: fit-content; }
+/* Confirm and update dialogs are solid so page text never shows through; the scrim is strong too */
+dialog.glass { --glass-a: 1; background: rgb(var(--glass-tint)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+dialog::backdrop { background: color-mix(in srgb, var(--ground, #7f8790) 78%, rgb(0 0 0 / .25)); }
+/* Toast: a short plain message, e.g. why the window did not close */
+.toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 50; max-width: min(560px, calc(100vw - 48px)); padding: 14px 20px; border-radius: 16px; font-size: 14px; color: var(--ink); background: rgb(var(--glass-tint)); box-shadow: 0 10px 30px rgb(0 0 0 / .22), inset 0 0 0 1px var(--hair); }
+.toast[hidden] { display: none; }

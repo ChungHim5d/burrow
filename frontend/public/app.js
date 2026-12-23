@@ -358,7 +358,7 @@
       const ticks = H.ticks.map(t => `<i class="${t.on ? 'on' : ''}" ${t.on ? `style="height:${t.height}px"` : ''}></i>`).join('');
       const months = H.months.map(m => `<span${m.left != null ? ` style="left:${m.left}%"` : ''}>${esc(m.label)}</span>`).join('');
       const rows = H.rows.map(r => `<tr><td class="med">${new Date(r.dayMs).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}</td><td class="mut" style="text-align:left">${esc(NAMES[r.command] || r.command)}</td><td class="mut num">${r.skipped == null ? 'Unknown' : r.skipped}</td><td class="big num">${r.cleared == null ? 'Unknown' : r.cleared}</td></tr>`).join('');
-      return head(H.total == null ? 'Unknown items cleared' : `${H.total.toLocaleString('en-GB')} items cleared`, `${H.count} ${H.count === 1 ? 'cleanup' : 'cleanups'} since ${H.sinceMonth}`) +
+      return head(H.total == null ? 'Unknown items cleared' : `${plural(H.total, 'item', 'items')} cleared`, `${H.count} ${H.count === 1 ? 'cleanup' : 'cleanups'} since ${H.sinceMonth}`) +
         `<section><div class="ticks days" aria-hidden="true">${ticks}</div><div class="months mut" aria-hidden="true">${months}</div></section>
         <section class="glass panel table-panel"><table><thead><tr><th style="width:36%">Date</th><th style="width:32%;text-align:left">What ran</th><th>Skipped</th><th>Items cleared</th></tr></thead><tbody>${rows}</tbody></table></section>`;
     },
@@ -552,6 +552,13 @@
       `<div class="diskbar">${cleanTabs('cleanup')}<span class="fresh small mut">Checked just now · <button class="linkbtn" data-do="clean-refresh">Check again</button></span></div>` +
       `<div class="state"><span class="done-mark">${TICK}</span><h2>All tidy</h2><span class="mut">Check again another day, or look at old setup files.</span>${btn('Check again', 'clean-refresh')}</div>`;
   }
+  let toastTimer = 0;
+  function showToast(msg) {
+    let t = document.getElementById('toast');
+    if (!t) { t = document.createElement('div'); t.id = 'toast'; t.className = 'toast'; t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite'); document.body.appendChild(t); }
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 8000);
+  }
   function cleanProgress(run) {
     const started = Date.parse(run.startedAt) || Date.now();
     const places = run.places || [];
@@ -559,9 +566,10 @@
       ? `<div class="places">${places.map(p => `<div><span class="mark">${TICK}</span><span class="grow">${esc(p)}</span></div>`).join('')}</div>`
       : '<p class="small mut" style="margin:0">Places appear here as Mole reports them.</p>';
     return head('Cleaning…', 'Mole is removing the files it listed. You can keep using your PC.') +
-      `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">Mole is cleaning</span><span class="small mut" style="display:block">This cannot be cancelled and Burrow stays open until Mole finishes.</span></div></div>${list}<div class="bfoot"><span>${elapsed(started)}</span><span class="small mut">No progress percentage is shown, only places Mole reports.</span></div></section>`;
+      `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">Mole is cleaning</span><span class="small mut" style="display:block">This cannot be cancelled and Burrow stays open until Mole finishes.</span></div></div>${ui.closeMsg ? `<div class="callout" role="status">${INFO}<div>${esc(ui.closeMsg)}</div></div>` : ''}${list}<div class="bfoot"><span>${elapsed(started)}</span><span class="small mut">No progress percentage is shown, only places Mole reports.</span></div></section>`;
   }
   function cleanResult(run) {
+    if (ui.closeMsg) { ui.closeMsg = null; const tt = document.getElementById('toast'); if (tt) tt.hidden = true; }
     const failed = run.status !== 'ok';
     const freedKnown = run.freedBytes != null;
     const title = failed ? 'Cleaning stopped' : freedKnown ? `${size(run.freedBytes)} freed` : 'Clean finished';
@@ -570,7 +578,7 @@
     const places = run.places || [];
     const list = places.length ? `<section class="glass panel list" style="padding:8px 30px"><div class="places">${places.map(p => `<div><span class="mark">${failed ? `<span style="color:var(--warn)">${WARN}</span>` : TICK}</span><span class="grow">${esc(p)}</span></div>`).join('')}</div></section>` : '';
     const callout = failed ? `<div class="callout warn">${WARN}<div><b>${esc(run.error || 'Mole did not finish cleanly.')}</b>${run.errorLines ? `<p>Mole reported ${plural(run.errorLines, 'error line', 'error lines')}. Some items may not have been removed.</p>` : ''}</div></div>` : '';
-    const detail = `<div class="callout">${INFO}<div>${esc(freedText)}${run.summaryText && run.summaryText !== freedText ? `<p>${esc(run.summaryText)}</p>` : ''}<p>This run is saved to Mole's history.</p></div></div>`;
+    const detail = `<div class="callout">${INFO}<div>${sub === freedText ? '' : esc(freedText)}${run.summaryText && run.summaryText !== freedText && !sub.includes(run.summaryText) ? `<p>${esc(run.summaryText)}</p>` : ''}<p>This run is saved to Mole's history.</p></div></div>`;
     return resultHead(title, sub, failed) + callout + detail + list +
       `<footer class="bottom"><span class="mut">Saved to History.</span><div>${btn('See History', 'history')}${btn('Done', 'clean-done', 'main')}</div></footer>`;
   }
@@ -595,12 +603,12 @@
     const rows = sections.map((c, i) => {
       const open = ui.cleanOpen.has(c.id);
       const items = c.items || [];
-      const countText = c.count != null ? (c.countAtLeast ? `at least ${c.count.toLocaleString('en-GB')} items` : plural(c.count, 'item', 'items')) : '';
+      const countText = c.count != null ? (c.countAtLeast ? `at least ${plural(c.count, 'item', 'items')}` : plural(c.count, 'item', 'items')) : '';
       const sub = open ? `<span class="sub small mut">${items.map(f => `<div><span class="cut">${esc(f.name)}</span><span class="num">${esc(fmtSizeOpt(f.bytes, f.atLeast))}${f.count != null ? ' · ' + f.count + (f.countAtLeast ? '+' : '') : ''}</span>${f.canKeep ? `<button class="linkbtn" data-do="keep-item" data-id="${esc(f.id)}">Keep this</button>` : `<span class="small mut" title="${esc(f.keepReason || '')}">${esc(f.keepReason || "Can't be kept here")}</span>`}</div>`).join('') || '<div>No details listed.</div>'}</span>` : '';
       const keepTitle = c.canKeepSection ? 'Add all paths in this section to Mole\'s protected places' : (c.keepReason || '');
       const keepBtn = c.canKeepSection ? `<button class="pbtn keep" data-do="keep-section" data-id="${esc(c.id)}" title="${esc(keepTitle)}">Keep this</button>` : '';
       const sizeTxt = fmtSizeOpt(c.bytes, c.atLeast);
-      return `<div class="row nobox ${cleanTone(i)}${open ? ' open' : ''}"><span class="chip"></span><span class="grow" data-clean-open="${esc(c.id)}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note || '')}${c.note ? ' · ' : ''}${countText ? countText + ' · ' : ''}${open ? 'Hide details' : countText ? `Show details (${countText})` : 'Show details'}</span>${sub}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(sizeTxt)}</span>${keepBtn}</div>`;
+      return `<div class="row nobox ${cleanTone(i)}${open ? ' open' : ''}"><span class="chip"></span><span class="grow"><span data-clean-open="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${open}" style="display:block;cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note || '')}${c.note ? ' · ' : ''}${countText ? countText + ' · ' : ''}${open ? 'Hide details' : countText ? `Show details (${countText})` : 'Show details'}</span></span>${sub}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(sizeTxt)}</span>${keepBtn}</div>`;
     }).join('');
     const notice = kept ? `<div class="notice" role="status">${INFO}<span>${esc(kept.label || 'This place')} is now protected. <button class="linkbtn" data-do="undo-kept" data-id="${esc(kept.entryId)}">Undo</button> or manage it later in Settings › Protected places.</span></div>` : '';
     const err = ui.cleanError ? `<div class="callout warn">${WARN}<div>${esc(ui.cleanError)}</div></div>` : '';
@@ -680,13 +688,14 @@
     const meta = k.scanning ? 'Scanning…' : k.hasScan ? (k.scannedAt ? 'Scanned ' + fmtWhen(k.scannedAt) + (k.partial ? ' · Partial scan' : '') : 'Scanned') : 'Not scanned yet';
     const tools = `<div class="tools">${k.scanning ? elapsed(k.startedAt) + btn('Cancel', 'cancel') : btn(k.hasScan ? 'Scan again' : 'Scan', 'scan')}</div>`;
     let body;
+    const hasList = !(L.loading && !L.files.length) && !L.error && L.files.length > 0;
     if (L.loading && !L.files.length) body = `<div class="state"><h2>Reading largest files…</h2><span class="mut">From the current Disk scan.</span></div>`;
     else if (L.error) body = `<div class="state"><h2>Could not read largest files</h2><span class="mut">${esc(L.error)}</span></div>`;
     else if (!L.files.length) body = `<div class="state"><h2>No largest files listed</h2><span class="mut">Scan Disk first to list the largest files.</span>${btn('Scan', 'scan', 'main')}</div>`;
-    else body = `<div style="padding:0 30px"><div class="listhead"><span>The ${L.files.length} largest files from this scan</span><span class="note" style="font-size:13px">${INFO}<span>Big doesn't mean safe to delete.</span></span></div></div>` +
+    else body = `<div style="padding:0 30px"><div class="listhead" style="flex-wrap:wrap;row-gap:4px"><span>The ${L.files.length} largest files from this scan</span><span class="note" style="font-size:13px">${INFO}<span>Big doesn't mean safe to delete.</span></span></div></div>` +
       `<div class="big-list">${L.files.map((f, i) => `<div class="frow"><span class="rank num">${i + 1}</span><span class="ftile">${esc((f.name.match(/\.([a-z0-9]+)$/i) || [, 'file'])[1].slice(0, 4))}</span><span class="grow"><span class="med cut">${esc(f.name)}</span><span class="small mut cut path" title="${esc(f.parent || '')}"><bdi>${esc(f.parent || '')}</bdi></span>${f.note ? `<span class="small mut">${esc(f.note)}</span>` : ''}</span><span class="num">${f.size != null ? size(f.size) : 'Unknown'}</span><button class="pbtn" data-do="show-in-folder" data-id="${esc(f.id)}">Show in folder</button></div>`).join('')}</div>`;
     return head(dv.free == null ? 'Free space Unknown' : size(dv.free) + ' free', dv.total != null && dv.free != null ? `${size(dv.total - dv.free)} of ${size(dv.total)} used` : 'Space used is Unknown', tools) +
-      diskTabsHtml() + `<p class="small mut" style="margin:-14px 0 0">${esc(meta)}</p><div class="cols" style="grid-template-columns:minmax(0,1fr)"><section class="glass panel list-frame" style="grid-template-rows:minmax(0,1fr)">${body}</section></div>`;
+      diskTabsHtml() + `<p class="small mut" style="margin:-14px 0 0">${esc(meta)}</p><div class="cols" style="grid-template-columns:minmax(0,1fr)"><section class="glass panel list-frame" style="grid-template-rows:${hasList ? 'auto minmax(0,1fr)' : 'minmax(0,1fr)'}">${body}</section></div>`;
   }
   function appsListScreen() {
     const sc = D.appsScan || {};
@@ -702,7 +711,7 @@
     const sub = 'Largest first. Choose one to see the details.' + (notes.length ? ' ' + notes.join(' ') : '');
     const controls = sc.scanning ? elapsed(sc.startedAt) + btn('Cancel', 'cancel-apps', '', false, 'cancel-apps') : (sc.cancelled ? btn('Scan again', 'retry') : '');
     const right = `<div style="display:flex;align-items:center;gap:12px">${controls}<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label></div>`;
-    return head(`${list.length} apps installed`, sub, right) + `<div class="cols"><section class="glass panel list-frame"><div class="applist" id="applist">${appListHtml(ui.appListScroll)}</div></section>${detail}</div>`;
+    return head(`${plural(list.length, 'app', 'apps')} installed`, sub, right) + `<div class="cols"><section class="glass panel list-frame"><div class="applist" id="applist">${appListHtml(ui.appListScroll)}</div></section>${detail}</div>`;
   }
   function appFlowScreen() {
     const st = D.uninstallState;
@@ -758,7 +767,7 @@
     const acts = (label, action) => `<div class="actions"><button class="glass btn" data-do="ask-close">Cancel</button><button class="glass btn main" data-do="${action}">${esc(label)}</button></div>`;
     if (ui.modal === 'clean') {
       const secs = D.clean || [], t = cleanTotal().text;
-      return `<h2 id="ask-title">Clean ${esc(t)} now?</h2><p class="lead">Mole checked these ${secs.length} places again just now.</p><ul class="what">${secs.map(c => `<li><span class="cut">${esc(c.name)}</span><span class="num">${esc(fmtSizeOpt(c.bytes, c.atLeast))}</span></li>`).join('')}</ul><p class="fact">${WARN}<span>Deleted for good, not sent to the Recycle Bin.</span></p>` + acts(`Clean ${t}`, 'confirm-clean');
+      return `<h2 id="ask-title">Clean ${esc(t)} now?</h2><p class="lead">Mole checked ${secs.length === 1 ? 'this place' : 'these ' + secs.length + ' places'} again just now.</p><ul class="what">${secs.map(c => `<li><span class="cut">${esc(c.name)}</span><span class="num">${esc(fmtSizeOpt(c.bytes, c.atLeast))}</span></li>`).join('')}</ul><p class="fact">${WARN}<span>Deleted for good, not sent to the Recycle Bin.</span></p>` + acts(`Clean ${t}`, 'confirm-clean');
     }
     if (ui.modal === 'setup') {
       const picked = (D.setup.items || []).filter(it => ui.setupSel.has(it.id));
@@ -1557,6 +1566,12 @@
     D.load.status = { state: 'loading', error: '' };
     draw();
     Glass.attach(document.body);
+    // Closing is refused while a clean or a Recycle Bin move runs; say why.
+    if (window.runtime && window.runtime.EventsOn) {
+      const onBlocked = fallback => msg => { const m = (typeof msg === 'string' && msg) || fallback; ui.closeMsg = m; showToast(m); if (ui.section === 'clean') draw(false); };
+      window.runtime.EventsOn('clean-close-blocked', onBlocked('Clean is still running. Burrow will stay open until it finishes.'));
+      window.runtime.EventsOn('recycle-close-blocked', onBlocked('Files are still being moved to the Recycle Bin. Wait for that to finish before closing Burrow.'));
+    }
     if (!BACKEND) return;
     try {
       const init = await call('Init');

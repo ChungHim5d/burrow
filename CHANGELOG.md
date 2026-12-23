@@ -2,6 +2,7 @@
 
 ## 0.2.0 (2026-12-23)
 - 0.2.0 interface and connected actions: Clean preview with Keep this and undo, confirm dialog, real `mo clean` (no flags) with honest places/elapsed progress and a Done/partial/failed result, Old setup files tab moving old `.msi` files in Downloads to the Recycle Bin, uninstall flow with the app's own uninstaller and choose-your-own leftovers (install folders with likely personal files are not offered), Disk Largest files with Show in folder, live Protected places in Settings with Undo, interruption notice after a closed clean, and the Burrow 0.2.0 version.
+- Closing the window while a clean or Recycle Bin move runs now says why (message on the running screen and a toast); Largest files header no longer overlaps the first row; confirm and update dialogs are solid with a stronger backdrop; singular/plural fixed ("1 app installed", items, places); the Clean result no longer repeats the freed-space line; Keep this is a separate control outside the row's details toggle; README wording about background work corrected.
 
 ## Unreleased
 - Approved design and project structure.
