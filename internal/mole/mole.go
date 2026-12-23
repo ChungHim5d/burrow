@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,6 +87,45 @@ type Client struct {
 	ExtraEnv []string
 	// Now is the clock used for the clean-list freshness check.
 	Now func() time.Time
+
+	procMu sync.Mutex
+	procs  map[*os.Process]struct{}
+}
+
+// track records a running mo process so KillAll can stop it on shutdown.
+func (c *Client) track(p *os.Process) {
+	if p == nil {
+		return
+	}
+	c.procMu.Lock()
+	if c.procs == nil {
+		c.procs = map[*os.Process]struct{}{}
+	}
+	c.procs[p] = struct{}{}
+	c.procMu.Unlock()
+}
+
+func (c *Client) untrack(p *os.Process) {
+	if p == nil {
+		return
+	}
+	c.procMu.Lock()
+	delete(c.procs, p)
+	c.procMu.Unlock()
+}
+
+// KillAll stops the process tree of every mo command this client started.
+// The app calls it on shutdown so closing during a scan leaves no mo behind.
+func (c *Client) KillAll() {
+	c.procMu.Lock()
+	ps := make([]*os.Process, 0, len(c.procs))
+	for p := range c.procs {
+		ps = append(ps, p)
+	}
+	c.procMu.Unlock()
+	for _, p := range ps {
+		killTree(p)
+	}
 }
 
 func (c *Client) now() time.Time {
@@ -158,7 +198,22 @@ func (c *Client) run(ctx context.Context, command string, defTimeout time.Durati
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err = cmd.Run()
+	if err = cmd.Start(); err != nil {
+		switch {
+		case errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+			return nil, &timeoutError{command: command, limit: limit}
+		case ctx.Err() != nil:
+			return nil, fmt.Errorf("mole: %s: %w", command, ctx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return nil, fmt.Errorf("mole: %s: %w: %s", command, err, msg)
+		}
+		return nil, fmt.Errorf("mole: %s: %w", command, err)
+	}
+	c.track(cmd.Process)
+	err = cmd.Wait()
+	c.untrack(cmd.Process)
 	if err != nil {
 		switch {
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:

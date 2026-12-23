@@ -211,8 +211,13 @@ func (c *Client) runStatus(ctx context.Context, interval, idle time.Duration, ou
 		sendEvent(ctx, out, StatusEvent{Err: fmt.Errorf("%w: %v", ErrNotInstalled, err)})
 		return
 	}
+	c.track(cmd.Process)
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		c.untrack(cmd.Process)
+		done <- err
+	}()
 
 	lines := make(chan []byte, 4)
 	readErr := make(chan error, 1)
