@@ -7,6 +7,8 @@ Unicode true
 !include "FileFunc.nsh"
 
 !define PRODUCT_EXECUTABLE "Burrow.exe"
+; Sandboxed icon cache inside the test TEMP folder, never the real %LOCALAPPDATA%.
+!define BURROW_ICON_CACHE_DIR "$TEMP\Burrow\icons"
 !include "build\windows\installer\burrow_uninstall.nsh"
 
 Name "BurrowUninstallTest"
@@ -35,6 +37,7 @@ SectionEnd
 
 Section "uninstall"
   !insertmacro burrow.deleteAppFiles
+  !insertmacro burrow.deleteIconCache
   Delete "$INSTDIR\uninstall.exe"
   !insertmacro burrow.removeEmptyInstallDir
 SectionEnd

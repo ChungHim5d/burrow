@@ -64,6 +64,7 @@ type Network struct {
 // TopProcess is one entry from the busiest-process list.
 type TopProcess struct {
 	Name        Opt[string]  `json:"name"`
+	PID         Opt[int]     `json:"pid"`
 	CPU         Opt[float64] `json:"cpu"`
 	MemoryBytes Opt[int64]   `json:"memory_bytes"`
 }

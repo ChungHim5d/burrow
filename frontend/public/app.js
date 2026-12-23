@@ -64,6 +64,90 @@
     try { jsLog('console.error', args.map(x => x && x.stack ? x.stack : String(x)).join(' ')); } catch (e) {}
     return origConsoleError.apply(console, args);
   };
+  // ----- Icons: real icons come from Go by app id or status process, never by path.
+  // A letter tile (deterministic colour from the id) shows until the PNG arrives.
+  const IC = { res: {}, pending: {}, meta: {}, queue: [], active: 0 };
+  const fnv1a = str => {
+    let h = 2166136261;
+    const bytes = new TextEncoder().encode(String(str ?? ''));
+    for (const b of bytes) { h ^= b; h = Math.imul(h, 16777619) >>> 0; }
+    return h >>> 0;
+  };
+  const tileColor = seed => `hsl(${fnv1a(seed) % 360} 42% 42%)`;
+  const firstLetter = name => {
+    const m = String(name || '').trim().match(/[\p{L}\p{N}]/u);
+    return m ? m[0].toUpperCase() : '?';
+  };
+  const icoResultHtml = (r, px, name, seed) => {
+    if (r && r.kind === 'png' && r.dataUrl) return `<img class="ico-img" src="${esc(r.dataUrl)}" alt="" draggable="false">`;
+    const letter = (r && r.letter) || firstLetter(name);
+    const color = (r && r.color) || tileColor(seed);
+    return `<span class="ico-tile" style="background:${esc(color)}">${esc(letter)}</span>`;
+  };
+  const icoSlot = (kind, key, px, css, name, extra = '') => {
+    const k = `${kind}:${key}@${px}`;
+    const seed = kind === 'app' ? key : name;
+    return `<span class="ico-slot s${css} ico-${kind}" data-ico-slot="${esc(k)}" data-ico-kind="${kind}" data-ico-key="${esc(key)}" data-ico-size="${px}" data-ico-name="${esc(name)}"${extra}>${icoResultHtml(IC.res[k], px, name, seed)}</span>`;
+  };
+  const iconVisible = el => {
+    const r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return false;
+    const host = el.closest('.applist');
+    if (host) {
+      const b = host.getBoundingClientRect();
+      return r.bottom > b.top && r.top < b.bottom && r.right > b.left && r.left < b.right;
+    }
+    return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+  };
+  function applyIcon(k) {
+    const r = IC.res[k];
+    if (!r) return;
+    document.querySelectorAll(`[data-ico-slot="${CSS.escape(k)}"]`).forEach(el => {
+      const kind = el.dataset.icoKind, key = el.dataset.icoKey, name = el.dataset.icoName;
+      el.innerHTML = icoResultHtml(r, +el.dataset.icoSize, name, kind === 'app' ? key : name);
+    });
+  }
+  function pumpIcons() {
+    while (IC.active < 4 && IC.queue.length) {
+      const k = IC.queue.shift();
+      if (IC.res[k]) { IC.pending[k] = false; applyIcon(k); continue; }
+      const m = IC.meta[k];
+      if (!m) { IC.pending[k] = false; continue; }
+      IC.active++;
+      const req = m.kind === 'app'
+        ? call('GetAppIcon', m.key, m.px)
+        : call('GetProcessIcon', m.pid, m.key);
+      Promise.resolve(req).then(r => { IC.res[k] = (r && r.kind) ? r : { kind: 'none' }; })
+        .catch(() => { IC.res[k] = { kind: 'none' }; })
+        .finally(() => { IC.pending[k] = false; IC.active--; applyIcon(k); pumpIcons(); });
+    }
+  }
+  // Only asks for icons of slots that are on screen right now. The request is
+  // tied to the slot key (not the DOM node), so a redraw while loading is fine.
+  function hydrateIcons() {
+    if (!BACKEND || !BACKEND.GetAppIcon) return;
+    document.querySelectorAll('[data-ico-slot]').forEach(el => {
+      const k = el.dataset.icoSlot;
+      if (IC.res[k] || IC.pending[k]) return;
+      if (!iconVisible(el)) return;
+      IC.pending[k] = true;
+      IC.meta[k] = {
+        kind: el.dataset.icoKind, key: el.dataset.icoKey, px: +el.dataset.icoSize,
+        name: el.dataset.icoName, pid: +(el.dataset.icoPid || 0)
+      };
+      IC.queue.push(k);
+    });
+    pumpIcons();
+  }
+  document.addEventListener('error', e => {
+    const img = e.target;
+    if (!img || !img.classList || !img.classList.contains('ico-img')) return;
+    const slot = img.closest('[data-ico-slot]');
+    if (!slot) return;
+    const k = slot.dataset.icoSlot, kind = slot.dataset.icoKind, key = slot.dataset.icoKey, name = slot.dataset.icoName;
+    IC.res[k] = { kind: 'letter', letter: firstLetter(name), color: tileColor(kind === 'app' ? key : name) };
+    applyIcon(k);
+  }, true);
   const head = (title, text, right = '') => `<header class="head"><div><h1>${esc(title)}</h1><p>${esc(text)}</p></div>${right}</header>`;
   const btn = (label, action, cls = '', off = false, id = '') => `<button class="glass btn ${cls}" ${id ? `id="${id}"` : ''} data-do="${action}" ${off ? 'disabled' : ''}>${esc(label)}</button>`;
   const bar = pct => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
@@ -180,7 +264,7 @@
       const procRows = procs == null
         ? '<tr><td colspan="3" class="mut">Reading what is busy right now…</td></tr>'
         : procs.length
-          ? procs.slice(0, others.length ? 3 : 4).map(p => `<tr><td class="cut">${esc(p.name)}</td><td class="mut num">${size(p.memory_bytes)}</td><td class="num">${p.cpu == null ? 'Unknown' : p.cpu.toFixed(1) + '%'}</td></tr>`).join('')
+          ? procs.slice(0, others.length ? 3 : 4).map(p => `<tr><td class="cut"><span class="proc">${icoSlot('proc', p.name, 40, 20, p.name, ` data-ico-pid="${p.pid ?? 0}"`)}<span class="cut">${esc(p.name)}</span></span></td><td class="mut num">${size(p.memory_bytes)}</td><td class="num">${p.cpu == null ? 'Unknown' : p.cpu.toFixed(1) + '%'}</td></tr>`).join('')
           : '<tr><td colspan="3" class="mut">No busy apps reported.</td></tr>';
       return head(title, `Up for ${s.uptime || 'Unknown'}`) +
         `<section><div class="ticks" aria-hidden="true">${ticks}</div><div class="between mut" style="margin-top:14px"><span>Health</span><span><span class="med" style="color:var(--ink)">${health == null ? 'Unknown' : health}</span> of 100</span></div></section>
@@ -275,7 +359,7 @@
       const detail = !pick ? '<section class="detail" style="padding:20px 0 0" aria-live="polite"><span class="mut">No app selected.</span></section>' : (() => {
         const rows = [['Publisher', pick.publisher], ['Version', pick.version], ['Folder', pick.path]].map(([k, v]) => `<div class="between"><dt class="mut">${k}</dt><dd class="cut" title="${esc(v || '')}">${esc(v || 'Unknown')}</dd></div>`).join('');
         const err = ui.appError ? `<p class="small mut" style="margin:14px 0 0">${esc(ui.appError)}</p>` : '';
-        return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><h2>${esc(pick.name)}</h2><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}${err}</div></section>`;
+        return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><div class="detail-head">${icoSlot('app', pick.id, 112, 56, pick.name)}<h2>${esc(pick.name)}</h2></div><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}${err}</div></section>`;
       })();
       const notes = [];
       if (!sc.scanning && sc.cancelled) notes.push('Listing cancelled.');
@@ -416,12 +500,15 @@
     const end = Math.min(list.length, start + count);
     const all = sortedApps(), max = (all[0] && all[0].size_bytes) || 1;
     const pickId = ((all.find(a => a.id === ui.app) || all[0]) || {}).id;
-    const rows = list.slice(start, end).map(a => `<button class="app-row" data-app="${esc(a.id)}" aria-pressed="${a.id === pickId}"><span class="med cut">${esc(a.name)}</span>${bar(a.size_bytes ? Math.max(1.5, a.size_bytes / max * 100) : 0)}<span class="num ${a.size_bytes == null ? 'mut' : ''}">${size(a.size_bytes)}</span></button>`).join('');
+    const rows = list.slice(start, end).map(a => {
+      const ver = a.version ? esc(a.version) : 'Unknown';
+      return `<button class="app-row" data-app="${esc(a.id)}" aria-pressed="${a.id === pickId}">${icoSlot('app', a.id, 72, 36, a.name)}<span class="app-text"><span class="med cut">${esc(a.name)}</span><span class="small mut cut">${ver} · ${size(a.size_bytes)}</span></span>${bar(a.size_bytes ? Math.max(1.5, a.size_bytes / max * 100) : 0)}</button>`;
+    }).join('');
     const top = start * ROW_H, bottom = (list.length - end) * ROW_H;
     return (top ? `<div style="height:${top}px"></div>` : '') + rows + (bottom ? `<div style="height:${bottom}px"></div>` : '');
   }
 
-  let drawnSection = null;
+  let drawnSection = null, appScrollTop = -1;
   function draw(animate) {
     const mainEl = $('main'), a = document.activeElement, key = a?.id || null, at = a?.selectionStart, data = a?.dataset || {};
     const listScroll = $('.applist')?.scrollTop;
@@ -441,8 +528,9 @@
     mainEl.innerHTML = `<div class="screen ${animate ? 'enter' : ''}">${pickScreen()}</div>`;
     if (ui.section === 'disk') renderStrata();
     Glass.attach(mainEl);
-    if (ui.section === 'apps') { const al = $('.applist'); if (al && ui.appListScroll) al.scrollTop = ui.appListScroll; }
+    if (ui.section === 'apps') { const al = $('.applist'); if (al && ui.appListScroll) al.scrollTop = ui.appListScroll; appScrollTop = ui.appListScroll || 0; }
     if (mainScroll) mainEl.scrollTop = mainScroll;
+    if (ui.section === 'apps' || ui.section === 'status') hydrateIcons();
     const back = key ? document.getElementById(key) : data.app ? $(`[data-app="${CSS.escape(data.app)}"]`) : data.folder ? $(`[data-folder="${CSS.escape(data.folder)}"]`) : null; // keep keyboard focus
     if (back) { back.focus({ preventScroll: true }); if (key === 'search' && typeof at === 'number') back.setSelectionRange(at, at); }
     if (D.debug) {
@@ -578,7 +666,7 @@
 
   async function loadApps() {
     D.load.apps = { state: 'loading', error: '' };
-    ui.appError = ''; ui.appListScroll = 0;
+    ui.appError = ''; ui.appListScroll = 0; appScrollTop = 0;
     draw(true);
     try {
       const p = await call('LoadApps');
@@ -965,9 +1053,14 @@
     const el = e.target;
     if (el && el.id === 'applist' && ui.section === 'apps') {
       const top = el.scrollTop;
+      // Ignore the echo of our own scrollTop assignment below; otherwise each
+      // DOM replacement fires another scroll event and the list runs away.
+      if (Math.abs(top - appScrollTop) < 0.5) return;
+      appScrollTop = top;
       ui.appListScroll = top;
       el.innerHTML = appListHtml(top);
       el.scrollTop = top; // replacing the rows must not jump back to the top
+      hydrateIcons(); // ask only for the icons of rows now on screen
       if (D.debug) jsLog('scroll', JSON.stringify({ top: el.scrollTop, rows: el.querySelectorAll('.app-row').length, height: el.scrollHeight, client: el.clientHeight, text: [...el.querySelectorAll('.app-row')].slice(0, 3).map(r => r.innerText.replace(/\n/g, ' ')) }));
     }
   }, true);

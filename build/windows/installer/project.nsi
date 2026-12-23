@@ -120,9 +120,12 @@ Section "uninstall"
     ; and its own HKCU uninstall key. Mole and its settings are never touched.
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
 
-    ; Explicit files: Burrow.exe (macro) and uninstall.exe + the HKCU uninstall
-    ; key (wails.deleteUninstaller). No other files or folders are removed.
+    ; Explicit files: Burrow.exe (macro), cached icon PNGs in
+    ; %LOCALAPPDATA%\Burrow\icons (macro), and uninstall.exe + the HKCU
+    ; uninstall key (wails.deleteUninstaller). No other files or folders are
+    ; removed and nothing is deleted recursively.
     !insertmacro burrow.deleteAppFiles
+    !insertmacro burrow.deleteIconCache
     !insertmacro wails.deleteUninstaller
     !insertmacro burrow.removeEmptyInstallDir
 SectionEnd

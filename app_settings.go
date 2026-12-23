@@ -239,6 +239,9 @@ func (a *App) ResetSettings() (SettingsState, error) {
 	a.settingsMu.Unlock()
 	a.client.SetMoPath("")
 	a.disk.SetDefaultDrive(def.DefaultDrive)
+	if a.icons != nil {
+		a.icons.ClearMemo()
+	}
 	if err != nil {
 		return a.GetSettings(), err
 	}

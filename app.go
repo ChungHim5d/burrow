@@ -13,6 +13,7 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"Burrow/internal/appview"
+	"Burrow/internal/icons"
 	"Burrow/internal/mole"
 	"Burrow/internal/settings"
 	"Burrow/internal/update"
@@ -66,6 +67,7 @@ type App struct {
 	client *mole.Client
 	status *appview.StatusState
 	disk   *appview.DiskHub
+	icons  *icons.Manager
 
 	// Settings and drive providers (injectable in tests).
 	windowsDrive   string
@@ -128,6 +130,7 @@ func NewApp() *App {
 	a := &App{
 		client:         client,
 		status:         appview.NewStatusState(),
+		icons:          icons.NewPlatformManager(settings.IconsDir()),
 		rootCtx:        rootCtx,
 		rootCancel:     rootCancel,
 		openFolder:     launchExplorer,

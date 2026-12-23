@@ -183,6 +183,9 @@ func TestResetSettingsClearsIconsDirOnly(t *testing.T) {
 	if err := os.WriteFile(iconsFile, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(h.icons, "cached-72.png"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	keep := filepath.Join(sibling, "keep.txt")
 	if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)

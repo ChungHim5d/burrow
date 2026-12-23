@@ -54,6 +54,7 @@ type NetworkView struct {
 // ProcessView is one top_processes entry.
 type ProcessView struct {
 	Name        string   `json:"name"`
+	PID         *int     `json:"pid"`
 	MemoryBytes *int64   `json:"memory_bytes"`
 	CPU         *float64 `json:"cpu"`
 }
@@ -258,6 +259,9 @@ func convertStatus(st mole.Status, net []NetworkView) StatusView {
 				name = p.Name.Value
 			}
 			pv := ProcessView{Name: name}
+			if p.PID.OK && p.PID.Value > 0 {
+				pv.PID = intPtr(p.PID.Value)
+			}
 			if logical > 0 && p.CPU.OK && finite(p.CPU.Value) {
 				normalized := p.CPU.Value / float64(logical)
 				pv.CPU = &normalized

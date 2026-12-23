@@ -28,3 +28,16 @@
 !macro burrow.removeEmptyInstallDir
   RMDir "$INSTDIR"
 !macroend
+
+; Burrow's icon cache (PNG files only). BURROW_ICON_CACHE_DIR defaults to
+; %LOCALAPPDATA%\Burrow\icons; the sandboxed test installer overrides it so
+; the test never touches real files. Delete only the known *.png pattern and
+; remove the folder only if it is now empty. Never RMDir /r.
+!ifndef BURROW_ICON_CACHE_DIR
+  !define BURROW_ICON_CACHE_DIR "$LOCALAPPDATA\Burrow\icons"
+!endif
+!macro burrow.deleteIconCache
+  Delete "${BURROW_ICON_CACHE_DIR}\*.png"
+  RMDir "${BURROW_ICON_CACHE_DIR}"
+!macroend
+
