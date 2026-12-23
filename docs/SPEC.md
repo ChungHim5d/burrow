@@ -1,0 +1,31 @@
+# Burrow specification
+
+Burrow is a Windows desktop app for one person's own PC. It runs Mole's `mo` command and shows the results. It is not a fork of Mole.
+
+## Stack
+- Wails v2: Go backend, WebView2 window
+- Frontend: the plain HTML, CSS and JavaScript from `design/`. No framework, no TypeScript. Avoid a bundler; if Wails needs one, use the smallest Vite setup.
+- NSIS installer, per user, no administrator rights
+- Go code in `internal/mole` (commands) and `internal/update` (updates). `main.go`, `app.go` and `wails.json` sit in the root.
+
+## Allowed commands
+| Command | Output |
+|---|---|
+| `mo status --watch --interval=2s` | One JSON object per line: `health_score`, `health_score_msg`, `uptime`, `cpu.usage`, `cpu.core_count`, `memory.used/total/used_percent`, `disks[]`, `network[].rx_rate_mbs/tx_rate_mbs`, `top_processes[].name/cpu/memory_bytes` |
+| `mo analyze --json <path>` | `scan_status` (complete, partial, unavailable), `path`, `entries[]` (name, path, size in bytes, is_dir, scan_status), `large_files[]`, `total_size` |
+| `mo uninstall --list` | JSON array when piped: name, id, source, version, publisher, path, size, size_bytes. Version, publisher and size_bytes can be null |
+| `mo history --json --limit 200` | `sessions[]` (command, run_id, started_at, operation_count, actions) and `operations[]` (timestamp, command, run_id, action, path, detail). Sessions have no size field |
+| `mo clean --dry-run` | Text. Also writes `%USERPROFILE%\.config\mole\clean-list.txt` |
+| `mo --version` | Text |
+
+This table was read from Mole 1.48.0's source, not from a live run. If real output differs, trust the output and update this table.
+
+## Behaviour
+- Find `mo.exe` on PATH, then in Scoop's shims folder, then in `%LOCALAPPDATA%\Programs\mole-cli`.
+- No console window may appear. Use timeouts and cancellation. Closing the app stops the whole child process tree. Pause Status when minimised.
+- Disk analyses `C:\`. Total and free space come from Windows.
+- History counts items, not GB, unless real data proves sizes are available.
+- Every screen has loading, empty, error and "Mole is not installed" states.
+
+## Version 1 does not delete
+Clean and Uninstall buttons are visible but disabled. No code path may delete anything. Deleting is a separate later project.

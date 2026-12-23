@@ -1,0 +1,137 @@
+/* Burrow design reference. Tokens first, then glass, then layout. */
+@font-face { font-family: Geist; src: url(fonts/geist.woff2) format("woff2"); font-weight: 100 900; font-display: block; }
+
+/* ---------- 1. TOKENS: one palette per section, light and dark ---------- */
+:root { --glass-tint: 255 255 255; --shine: 255 255 255; --glass-a: .56; --edge-a: .95; --shadow-a: .22; color-scheme: light; }
+[data-section=status]  { --ground:#e9f0ec; --ink:#10241d; --mut:#4a5d55; --acc:#1c6b50; --acc2:#2b8f9a; --on:#fff; }
+[data-section=clean]   { --ground:#e8eff5; --ink:#0f2233; --mut:#475a6b; --acc:#1f5f92; --acc2:#5a6fd0; --on:#fff; }
+[data-section=disk]    { --ground:#efedf4; --ink:#211a33; --mut:#58516b; --acc:#5a4a7d; --acc2:#c06a9a; --on:#fff; }
+[data-section=apps]    { --ground:#eff1e8; --ink:#20260f; --mut:#555b45; --acc:#5c6b22; --acc2:#c79a2a; --on:#fff; }
+[data-section=history] { --ground:#eceef0; --ink:#1a1e22; --mut:#515961; --acc:#39434d; --acc2:#6f86a8; --on:#fff; }
+[data-theme=dark] { --glass-a: .40; --edge-a: .26; --shadow-a: .55; color-scheme: dark; }
+[data-theme=dark][data-section=status]  { --ground:#10201a; --ink:#eef5f1; --mut:#a9beb4; --acc:#7fd0ae; --acc2:#5fb7c4; --on:#10201a; --glass-tint:28 50 41; }
+[data-theme=dark][data-section=clean]   { --ground:#0f1b28; --ink:#edf3f8; --mut:#a9bbcb; --acc:#8cc2ee; --acc2:#8f9df0; --on:#0f1b28; --glass-tint:27 44 62; }
+[data-theme=dark][data-section=disk]    { --ground:#1a1626; --ink:#f2eff8; --mut:#b8b0cb; --acc:#bba9e6; --acc2:#dd8fbb; --on:#1a1626; --glass-tint:44 37 63; }
+[data-theme=dark][data-section=apps]    { --ground:#1a1d11; --ink:#f3f5ea; --mut:#b8bda3; --acc:#c5d483; --acc2:#e0b95a; --on:#1a1d11; --glass-tint:44 49 31; }
+[data-theme=dark][data-section=history] { --ground:#16191c; --ink:#f0f2f4; --mut:#abb4bc; --acc:#c3ced8; --acc2:#8ea6c8; --on:#16191c; --glass-tint:37 43 48; }
+body { --hair: color-mix(in srgb, var(--ink) 11%, transparent); --faint: color-mix(in srgb, var(--acc) 26%, transparent); }
+
+/* ---------- 2. BASE ---------- */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { overflow: hidden; background: var(--ground); color: var(--ink); font: 400 15px/1.4 Geist, "Segoe UI", sans-serif; transition: background-color .45s ease, color .45s ease; user-select: none; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 3px; }
+h1 { margin: 0; font-size: clamp(44px, 4.9vw, 58px); line-height: 1.05; font-weight: 400; letter-spacing: -.045em; }
+h2 { margin: 0; font-size: 26px; line-height: 1.15; font-weight: 400; letter-spacing: -.03em; overflow-wrap: anywhere; }
+.mut { color: var(--mut); } .small { font-size: 13px; } .med { font-weight: 500; }
+.num { font-variant-numeric: tabular-nums; }
+.big { font-size: 20px; letter-spacing: -.02em; }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+/* ---------- 3. BACKDROP: glass needs colour behind it, or it looks grey ----------
+   The shapes only move when the section changes, so an idle window costs nothing. */
+.backdrop { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+.backdrop i { position: absolute; border-radius: 50%; transition: transform 1.1s cubic-bezier(.3,.8,.2,1), background-color .6s ease; }
+.backdrop .a { width: 62vw; height: 62vw; left: 34vw; top: -30vw; background: color-mix(in oklab, var(--acc) 21%, var(--ground)); filter: blur(60px); }
+.backdrop .b { width: 44vw; height: 44vw; left: 62vw; top: 34vh; background: color-mix(in oklab, var(--acc2) 30%, var(--ground)); filter: blur(48px); }
+.backdrop .c { width: 34vw; height: 34vw; left: 8vw; top: 62vh; background: color-mix(in oklab, var(--acc) 19%, var(--ground)); filter: blur(44px); }
+.backdrop svg { position: absolute; left: -5vw; top: 0; width: 110vw; height: 100%; transition: transform 1.1s cubic-bezier(.3,.8,.2,1); }
+.backdrop path { fill: none; stroke: color-mix(in oklab, var(--acc) 34%, var(--ground)); stroke-width: 54; opacity: .55; transition: stroke .6s ease; }
+.backdrop path + path { stroke: color-mix(in oklab, var(--acc2) 34%, var(--ground)); stroke-width: 26; }
+[data-section=clean]   .a { transform: translate(-8vw, 6vh); }   [data-section=clean]   .b { transform: translate(-6vw, -10vh); } [data-section=clean] .backdrop svg { transform: translateY(-5vh); }
+[data-section=disk]    .a { transform: translate(6vw, 12vh); }   [data-section=disk]    .b { transform: translate(-14vw, 8vh); }  [data-section=disk] .backdrop svg { transform: translateY(6vh); }
+[data-section=apps]    .a { transform: translate(-14vw, 2vh); }  [data-section=apps]    .b { transform: translate(2vw, -18vh); }  [data-section=apps] .backdrop svg { transform: translateY(-9vh); }
+[data-section=history] .a { transform: translate(2vw, -6vh); }   [data-section=history] .b { transform: translate(-22vw, 4vh); }  [data-section=history] .backdrop svg { transform: translateY(10vh); }
+
+/* ---------- 4. LIQUID GLASS ----------
+   Put class="glass" on an element. glass.js then sets --lens to a filter that bends
+   the background at the edges. Without glass.js it is still good frosted glass.
+   Never put .glass inside .glass. */
+.glass {
+  position: relative;
+  background: rgb(var(--glass-tint) / var(--glass-a));
+  -webkit-backdrop-filter: blur(12px) saturate(1.7);
+  backdrop-filter: var(--lens, blur(0)) blur(var(--frost, 12px)) saturate(1.7);
+  border: 0;
+  box-shadow:
+    inset 0 1px 1px rgb(var(--shine) / var(--edge-a)),
+    inset 0 0 0 1px rgb(var(--shine) / calc(var(--edge-a) * .38)),
+    inset 0 0 18px rgb(var(--shine) / calc(var(--edge-a) * .30)),
+    inset 0 -12px 22px -16px color-mix(in srgb, var(--ink) 34%, transparent),
+    0 1px 2px rgb(0 0 0 / calc(var(--shadow-a) * .35)),
+    0 22px 44px -26px rgb(0 0 0 / var(--shadow-a));
+}
+/* light catching the top-left and bottom-right rim */
+.glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none;
+  background: linear-gradient(135deg, rgb(var(--shine) / var(--edge-a)), transparent 32%, transparent 68%, rgb(var(--shine) / calc(var(--edge-a) * .8)));
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.panel { border-radius: 26px; }
+
+.btn { height: 48px; padding: 0 26px; border-radius: 24px; font-weight: 500; white-space: nowrap; --frost: 5px; --glass-a: .34; transition: transform .25s cubic-bezier(.3,1.6,.5,1), background-color .2s; }
+.btn:hover:not(:disabled) { transform: scale(1.025); }
+.btn:active:not(:disabled) { transform: scale(.965, .94); }
+.btn.main { background: color-mix(in srgb, var(--acc) 86%, transparent); color: var(--on); --edge-a: .5; }
+.btn:disabled { color: var(--mut); background: rgb(var(--glass-tint) / .3); }
+.search { width: 260px; height: 48px; padding: 0 20px; border-radius: 24px; --frost: 6px; display: flex; align-items: center; }
+.search input { width: 100%; border: 0; outline: 0; background: none; }
+.search:focus-within { outline: 2px solid var(--acc); outline-offset: 2px; }
+.search input::placeholder { color: var(--mut); opacity: 1; }
+
+/* ---------- 5. WINDOW ---------- */
+.app { position: relative; height: 100%; display: grid; grid-template-columns: 216px minmax(0, 1fr); }
+.drag { position: fixed; inset: 0 138px auto 0; height: 36px; --wails-draggable: drag; }
+.winbtns { position: fixed; top: 0; right: 0; display: flex; z-index: 5; }
+.winbtns button { width: 46px; height: 36px; border: 0; background: none; display: grid; place-items: center; }
+.winbtns button:hover { background: var(--hair); } .winbtns button.close:hover { background: #c42b1c; color: #fff; }
+.winbtns svg { width: 10px; height: 10px; fill: none; stroke: currentColor; }
+.side { display: flex; flex-direction: column; padding: 40px 16px 32px 24px; }
+.brand { padding: 0 0 36px 18px; font-size: 17px; font-weight: 600; letter-spacing: -.02em; }
+.menu { position: relative; display: flex; flex-direction: column; }
+.menu button { position: relative; z-index: 1; height: 46px; padding: 0 18px; border: 0; border-radius: 23px; background: none; text-align: left; color: var(--mut); transition: color .3s; }
+.menu button:hover, .menu button[aria-current] { color: var(--ink); } .menu button[aria-current] { font-weight: 500; }
+.bubble { position: absolute; left: 0; right: 0; top: 0; height: 46px; border-radius: 23px; --frost: 3px; --glass-a: .38; transform: translateY(calc(var(--i) * 46px)); transition: transform .5s cubic-bezier(.3,1.35,.45,1); }
+.update { margin-top: auto; padding-left: 18px; } .update button { display: block; min-height: 40px; padding: 0; border: 0; background: none; font-weight: 500; color: var(--acc); }
+main { overflow: auto; padding: 84px 72px 44px 28px; scrollbar-width: thin; }
+.screen { max-width: 1560px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; gap: 34px; }
+.enter { animation: enter .45s cubic-bezier(.2,.8,.2,1); } @keyframes enter { from { transform: translateY(10px); opacity: .0; } }
+.head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.head p { margin: 12px 0 0; font-size: 17px; color: var(--mut); }
+.cols { flex: 1; min-height: 0; max-height: 860px; display: grid; grid-template-columns: minmax(0, 1fr) 312px; gap: 28px; }
+
+/* ---------- 6. SCREENS ---------- */
+.ticks { display: flex; align-items: flex-end; justify-content: space-between; }
+.ticks i { width: 2px; border-radius: 1px; background: var(--faint); } .ticks i.on { background: var(--acc); }
+.between { display: flex; justify-content: space-between; gap: 16px; }
+.meters { padding: 30px 34px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 36px; }
+.meter { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.meter b { font-size: 36px; line-height: 1; font-weight: 400; letter-spacing: -.04em; }
+.meter svg { width: 100%; height: 40px; overflow: visible; } .meter polyline { fill: none; stroke: var(--acc); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.bar { height: 5px; border-radius: 3px; background: var(--faint); overflow: hidden; } .bar i { display: block; height: 100%; border-radius: 3px; background: var(--acc); }
+table { width: 100%; border-collapse: collapse; } th, td { padding: 0; text-align: right; font-weight: 400; border-bottom: 1px solid var(--hair); }
+thead th { padding-bottom: 12px; font-size: 13px; color: var(--mut); } tr > :first-child { text-align: left; } tbody > tr > * { height: 44px; } tbody tr:last-child > * { border-bottom: 0; }
+.bands { height: 92px; display: flex; gap: 4px; } .bands i { min-width: 6px; border-radius: 14px; background: var(--tone); border: 1px solid transparent; transition: background-color .25s; } .bands i.off { background: none; border-color: var(--faint); }
+.tone0 { --tone: var(--acc); } .tone1 { --tone: color-mix(in oklab, var(--acc) 78%, var(--ground)); } .tone2 { --tone: color-mix(in oklab, var(--acc) 58%, var(--ground)); } .tone3 { --tone: color-mix(in oklab, var(--acc) 42%, var(--ground)); } .tone4 { --tone: color-mix(in oklab, var(--acc) 28%, var(--ground)); }
+.list { padding: 8px 34px; } .row { display: flex; align-items: center; gap: 18px; min-height: 68px; border-bottom: 1px solid var(--hair); cursor: pointer; } .row:last-child { border: 0; }
+.row input { width: 20px; height: 20px; margin: 0; accent-color: var(--acc); } .row .chip { width: 10px; height: 28px; border-radius: 4px; background: var(--tone); } .row .grow { flex: 1; min-width: 0; }
+.strata { position: relative; min-height: 440px; } .strata svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.strata path { stroke: var(--ground); stroke-width: 3; vector-effect: non-scaling-stroke; transition: opacity .25s; }
+.strata button { position: absolute; left: 0; width: 100%; padding: 0 28px; border: 0; background: none; display: flex; align-items: center; justify-content: space-between; letter-spacing: -.01em; }
+.strata button span { position: relative; top: -9px; } .strata button span + span { top: 9px; } .strata button[aria-pressed=true] { font-weight: 600; } .strata button.wide { font-size: 22px; }
+.detail { padding: 30px; display: flex; flex-direction: column; gap: 24px; } .detail .btn-line { margin-top: auto; }
+.applist { padding: 12px 14px; overflow: auto; } .app-row { width: 100%; height: 56px; padding: 0 20px; border: 0; border-radius: 16px; background: none; display: grid; grid-template-columns: minmax(0, 1fr) 24% 84px; align-items: center; gap: 20px; text-align: left; }
+.app-row:hover { background: var(--hair); } .app-row[aria-pressed=true] { background: color-mix(in srgb, var(--acc) 15%, transparent); } .app-row > :last-child { text-align: right; }
+.huge { font-size: 54px; line-height: 1; letter-spacing: -.045em; color: var(--acc); } dl { margin: 0; padding-top: 22px; border-top: 1px solid var(--faint); display: flex; flex-direction: column; gap: 14px; } dd { margin: 0; text-align: right; }
+.days { height: 150px; } .days i { height: 12px; } .days i.on { width: 6px; border-radius: 3px; } .months { position: relative; height: 21px; margin-top: 14px; } .months span { position: absolute; }
+.table-panel { padding: 22px 34px 8px; } .table-panel tbody > tr > * { height: 56px; }
+.state { flex: 1; display: grid; place-content: center; justify-items: center; gap: 16px; text-align: center; max-width: 460px; margin: auto; } .state code { user-select: text; padding: 10px 16px; border-radius: 12px; background: var(--hair); }
+dialog { width: 440px; max-width: calc(100vw - 48px); padding: 32px; border-radius: 30px; color: var(--ink); --glass-a: .62; --frost: 22px; position: fixed; } dialog::backdrop { background: color-mix(in srgb, var(--ground) 45%, transparent); }
+dialog .actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 28px; } dialog .btn { backdrop-filter: none; -webkit-backdrop-filter: none; }
+
+/* ---------- 7. SMALL WINDOWS AND ACCESSIBILITY ---------- */
+@media (max-width: 1100px) { main { padding-right: 40px; } .cols { grid-template-columns: minmax(0, 1fr) 270px; } .meters { gap: 24px; padding: 28px; } .app-row { grid-template-columns: minmax(0, 1fr) 84px; } .app-row .bar { display: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-transparency: reduce) { .glass { --glass-a: 1; backdrop-filter: none; -webkit-backdrop-filter: none; } .btn.main { background: var(--acc); } }
+@media (min-width: 1900px) { main { padding: 110px 110px 60px 60px; } .cols { grid-template-columns: minmax(0, 1fr) 420px; gap: 44px; } .screen { gap: 44px; } }
