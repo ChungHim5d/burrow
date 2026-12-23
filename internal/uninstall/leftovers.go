@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"Burrow/internal/recycle"
 )
@@ -25,12 +26,20 @@ type LeftoverItem struct {
 	Note      string `json:"note,omitempty"`
 }
 
+// SkippedLeftover explains why a folder was not offered as a leftover, for
+// example an install folder that looks like it holds the user's own files.
+type SkippedLeftover struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 // LeftoversView is the read-only leftover scan result for one removed app.
 type LeftoversView struct {
-	AppID     string         `json:"appId"`
-	AppName   string         `json:"appName"`
-	ScannedAt int64          `json:"scannedAt"` // ms since epoch
-	Items     []LeftoverItem `json:"items"`
+	AppID     string            `json:"appId"`
+	AppName   string            `json:"appName"`
+	ScannedAt int64             `json:"scannedAt"` // ms since epoch
+	Items     []LeftoverItem    `json:"items"`
+	Skipped   []SkippedLeftover `json:"skipped,omitempty"`
 }
 
 type leftoverCandidate struct {
@@ -398,7 +407,7 @@ func (m *Manager) scanLeftovers(r *runState) (LeftoversView, *leftoverScan, erro
 	if m.cfg.FS == nil || m.cfg.Registry == nil {
 		return LeftoversView{}, nil, recycle.NewUserError("Burrow can't check leftovers right now.")
 	}
-	view := LeftoversView{AppID: r.listed.ID, AppName: r.entry.DisplayName, Items: []LeftoverItem{}}
+	view := LeftoversView{AppID: r.listed.ID, AppName: r.entry.DisplayName, Items: []LeftoverItem{}, Skipped: []SkippedLeftover{}}
 	now := m.clock.Now()
 	view.ScannedAt = now.UnixMilli()
 	own, err := m.readOwnership(r.entry.Key, r.entry.DisplayName, r.installLocation, r.entry.Publisher)
@@ -420,8 +429,21 @@ func (m *Manager) scanLeftovers(r *runState) (LeftoversView, *leftoverScan, erro
 	if loc := m.normalizeFolder(r.installLocation); loc != "" {
 		scan.install = strings.ToLower(loc)
 		if !m.isBurrowPath(loc) && !hasOverlap(strings.ToLower(loc), own.installs) &&
-			!folderMatchesPublisher(loc, own.publishers) && !m.isGamesContainer(loc) {
-			if c, ok := m.makeCandidate(loc, "install-folder", "", scan.dispName, own, sharedName); ok {
+			!folderMatchesPublisher(loc, own.publishers) {
+			// Mole's Test-MoleInstallContentFree: an install folder that may
+			// hold the user's own files is never offered. Otherwise it is
+			// offered with a "Check first" tag.
+			if reason := m.installFolderPersonalReason(loc); reason != "" {
+				view.Skipped = append(view.Skipped, SkippedLeftover{Path: loc, Reason: reason})
+			} else if m.isGamesContainer(loc) {
+				view.Skipped = append(view.Skipped, SkippedLeftover{Path: loc, Reason: "It looks like a games library or container folder."})
+			} else if c, ok := m.makeCandidate(loc, "install-folder", "", scan.dispName, own, sharedName); ok {
+				const tag = "Check first: may hold your own files"
+				if c.item.Note != "" {
+					c.item.Note = tag + ". " + c.item.Note
+				} else {
+					c.item.Note = tag
+				}
 				m.addCandidate(scan, c, &view)
 			}
 		}
@@ -640,6 +662,96 @@ func (m *Manager) recheckLeftover(c *leftoverCandidate, r *runState) string {
 		if name != "" && own.names[name] > 0 {
 			return "Another installed app has the same name."
 		}
+	}
+	return ""
+}
+
+// Likely personal content inside a registered install folder, following
+// Mole's Test-MoleInstallContentFree (bin/uninstall.ps1:148-189): root and
+// immediate child folders are inspected; folders such as saves, savegames,
+// roms, projects and documents, launcher markers and virtual disk files mean
+// the folder may hold the user's own work and must not be offered. Reparse
+// points are left to the existing HasLinks handling, and errors, too many
+// entries or a slow read leave the folder out (uncertain retains it).
+var personalDirNames = map[string]bool{
+	"roms": true, "saves": true, "savegames": true, "states": true, "bios": true,
+	"games": true, "gog games": true, "steamapps": true, ".egstore": true,
+	"projects": true, "documents": true,
+}
+
+var personalFileNames = map[string]bool{
+	"galaxy-2.0.db": true, "libraryfolder.vdf": true,
+}
+
+var personalExtensions = map[string]bool{
+	".vhdx": true, ".vhd": true, ".vmdk": true, ".vdi": true,
+}
+
+func personalContentReason(name string, isDir bool) string {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if isDir {
+		if personalDirNames[low] {
+			return "It looks like your own files (found a \"" + name + "\" folder)."
+		}
+		return ""
+	}
+	if personalFileNames[low] ||
+		(strings.HasPrefix(low, "goggame-") && strings.HasSuffix(low, ".info")) ||
+		personalExtensions[strings.ToLower(filepath.Ext(low))] {
+		return "It looks like your own files (found \"" + name + "\")."
+	}
+	return ""
+}
+
+// installFolderPersonalReason returns "" when the folder looks content-free,
+// or a plain reason why it must not be offered.
+func (m *Manager) installFolderPersonalReason(path string) string {
+	const maxEntries = 4096
+	const maxDuration = 2 * time.Second
+	start := time.Now()
+	entriesSeen := 0
+	folders := []string{path}
+	for index := 0; index < len(folders); index++ {
+		folder := folders[index]
+		if err := m.guard("read-dir", folder); err != nil {
+			return "Burrow could not check what is inside it."
+		}
+		list, err := os.ReadDir(folder)
+		if err != nil {
+			return "Burrow could not check what is inside it."
+		}
+		for _, e := range list {
+			entriesSeen++
+			if entriesSeen > maxEntries || time.Since(start) > maxDuration {
+				return "It has too much inside to check safely."
+			}
+			child := filepath.Join(folder, e.Name())
+			snap, serr := m.cfg.FS.Snapshot(child)
+			if serr != nil {
+				return "Burrow could not check what is inside it."
+			}
+			if !snap.Exists {
+				continue
+			}
+			if snap.Reparse {
+				// Links are handled by the tree check: the item is offered
+				// with HasLinks and Burrow refuses to move it. Its target is
+				// never inspected here.
+				continue
+			}
+			if reason := personalContentReason(e.Name(), snap.IsDir); reason != "" {
+				return reason
+			}
+			if snap.IsDir && index == 0 {
+				if len(folders) >= 257 {
+					return "It has too much inside to check safely."
+				}
+				folders = append(folders, child)
+			}
+		}
+	}
+	if time.Since(start) > maxDuration {
+		return "It took too long to check, so Burrow won't offer it."
 	}
 	return ""
 }

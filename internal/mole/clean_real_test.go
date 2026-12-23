@@ -229,3 +229,49 @@ func TestCleanRealHangBeyondTwoSecondsWithControlledRelease(t *testing.T) {
 		t.Fatal("CleanRunning should be false after finish")
 	}
 }
+
+func TestCleanRealWaitDelayFinishesAfterMoExitsWithChildHoldingOutput(t *testing.T) {
+	if DefaultCleanWaitDelay != 30*time.Second {
+		t.Fatalf("DefaultCleanWaitDelay = %s, want 30s", DefaultCleanWaitDelay)
+	}
+	dir := t.TempDir()
+	childPID := filepath.Join(dir, "child.pid")
+	c := fakeClient(t, "clean-real-orphan", "MOLE_FAKE_CHILD_PID="+childPID)
+	c.CleanWaitDelay = 250 * time.Millisecond
+	start := time.Now()
+	res := c.CleanReal(nil, nil)
+	elapsed := time.Since(start)
+	if elapsed > 3*time.Second {
+		t.Fatalf("CleanReal waited %s after mo exited; WaitDelay did not apply", elapsed)
+	}
+	if elapsed < 200*time.Millisecond {
+		t.Fatalf("CleanReal returned before WaitDelay (%s); pipe probably closed early", elapsed)
+	}
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("orphan result: err=%v exit=%d", res.Err, res.ExitCode)
+	}
+	if !strings.Contains(res.Output, "Cleanup complete") {
+		t.Fatalf("output lost: %q", res.Output)
+	}
+	pid := waitForPID(t, childPID)
+	t.Cleanup(func() { KillPIDForTest(pid) })
+	if !processAlive(pid) {
+		t.Fatal("WaitDelay must not kill the child process; it only stops waiting for its output")
+	}
+	if c.CleanRunning() {
+		t.Fatal("CleanRunning should be false after mo exited")
+	}
+}
+
+func TestCleanWaitDelayNeverStopsRunningMo(t *testing.T) {
+	c := fakeClient(t, "clean-real-hang", "MOLE_FAKE_SLEEP_MS=700")
+	c.CleanWaitDelay = 100 * time.Millisecond
+	start := time.Now()
+	res := c.CleanReal(nil, nil)
+	if res.Err != nil || res.ExitCode != 0 {
+		t.Fatalf("running mo was affected by WaitDelay: err=%v exit=%d", res.Err, res.ExitCode)
+	}
+	if elapsed := time.Since(start); elapsed < 600*time.Millisecond {
+		t.Fatalf("running mo ended after %s; WaitDelay must only count after mo exits", elapsed)
+	}
+}

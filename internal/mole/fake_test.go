@@ -3,6 +3,7 @@ package mole
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -211,6 +212,26 @@ func runFake(mode string) int {
 		}
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		fmt.Print("Cleanup complete\nRemoved: 1.0KB | Items: 1\n")
+		return 0
+	case "clean-real-orphan":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Print("\x1b[0;34mCleanup complete\x1b[0m\nRemoved: 1.0KB | Items: 1\n")
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), "MOLE_FAKE=hold-stdout")
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			return 4
+		}
+		return 0
+	case "hold-stdout":
+		if pidFile := os.Getenv("MOLE_FAKE_CHILD_PID"); pidFile != "" {
+			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o644)
+		}
+		time.Sleep(15 * time.Second)
 		return 0
 	case "clean-real-release":
 		if err := expectArgs("clean"); err != nil {

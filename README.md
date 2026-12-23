@@ -5,10 +5,10 @@
 A look-only Windows desktop front-end for [Mole](https://github.com/tw93/Mole), the command-line PC cleanup tool.
 
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
-![Version](https://img.shields.io/badge/version-0.1.0-blue)
+![Version](https://img.shields.io/badge/version-0.2.0-blue)
 ![Built with](https://img.shields.io/badge/built%20with-Go%20%2B%20Wails%20v2-00ADD8)
 
-> **Read-only in this version.** Burrow cannot clean files or uninstall apps. The Clean and Uninstall buttons are visible but disabled, and Burrow only runs read-only and dry-run `mo` commands (listed under [Safety model](#safety-model)).
+> **Real actions need your click.** Burrow previews `mo clean --dry-run` first; a real `mo clean` (no extra flags), an app's own uninstaller, or a move to the Recycle Bin only starts after you confirm. Nothing runs in the background or without asking. See [Safety model](#safety-model).
 >
 > **Unofficial.** Burrow is not affiliated with or endorsed by Mole or its author. It contains none of Mole's code, logo or artwork; it drives the `mo.exe` you install yourself.
 
@@ -18,8 +18,8 @@ A look-only Windows desktop front-end for [Mole](https://github.com/tw93/Mole), 
 |---|---|
 | **Status** | Live health score, CPU, memory, disks, network and busiest processes from `mo status --watch`. Pauses while minimised. Lists other mounted drives. |
 | **Disk** | Drive picker and folder scan via `mo analyze --json`, drill-down into folders, "Biggest files" for the selected folder, per-drive saved results with scan time, and a notice when Mole reports a partial scan. Removable and network drives are never scanned automatically. |
-| **Apps** | Installed apps from `mo uninstall --list`, with search, details, **Open folder**, and each app's real icon (read from Windows icon data, cached as PNG, with a letter-tile fallback). Lists in the background and can be cancelled. |
-| **Clean** | Preview only: parses `mo clean --dry-run` into sections and totals. Nothing is deleted. |
+| **Apps** | Installed apps from `mo uninstall --list`, with search, details, **Open folder**, and each app's real icon (read from Windows icon data, cached as PNG, with a letter-tile fallback). Uninstall opens the app's own uninstaller, then offers leftovers after the registry says it is gone; each leftover is unticked until you choose it and moves to the Recycle Bin. Install folders that may hold your own files are not offered. |
+| **Clean** | Fresh `mo clean --dry-run` preview, then a real `mo clean` only after you confirm; keeps items out of Mole's protected list, shows honest progress and the result. Old setup files (`.msi` directly in Downloads, 14+ days old) can be moved to the Recycle Bin. |
 | **History** | Past cleanup sessions from `mo history --json`, counted in items (Mole's history stores no sizes). |
 | **Settings** | Theme (system, light, dark), glass effect, start page (including last page used), default drive, daily Mole update check, Mole location and install type, Mole's protected places list (read-only), log folder, reset, about. |
 | **Update notice** | Checks GitHub for a newer Windows build of Mole and shows release notes as plain text. Updating runs only when you click **Update** (Scoop, WinGet or `mo update`); nothing updates silently. |
@@ -42,8 +42,10 @@ The screenshots below are from the approved design in [`design/`](design/README.
 
 - The backend exposes one Go function per allowed `mo` command (`internal/mole`). The frontend calls named functions and never sends command text or arbitrary paths.
 - Arguments are passed as a list, never as a joined shell string; `mo.exe` runs hidden with per-command timeouts and its whole process tree is killed on cancel and on exit.
-- Only these commands are wrapped: `mo status --watch --interval=2s`, `mo analyze --json <path>`, `mo uninstall --list`, `mo history --json --limit 200`, `mo clean --dry-run`, `mo --version`.
-- Burrow never runs `mo clean` without `--dry-run`, nor `mo purge`, `mo optimize`, `mo remove` or `mo uninstall` (other than the read-only `--list`).
+- Read-only and dry-run commands wrapped: `mo status --watch --interval=2s`, `mo analyze --json <path>`, `mo uninstall --list` (and `--rescan`), `mo history --json --limit 200`, `mo clean --dry-run`, `mo --version`.
+- A real `mo clean` runs exactly `mo clean` with no other flags (never `--system` or `--whitelist`), only after your click and confirm on an unexpired preview whose protected list has not changed since. It has no cancel or timeout, closing the window is blocked while it runs, and a marker shows "Interrupted" if Burrow was ended mid-run.
+- Keeps write full paths only (never patterns) to Mole's `whitelist.txt` with a backup and undo; a fresh dry run checks the path is no longer listed, otherwise the backup is restored.
+- Burrow never runs `mo purge`, `mo optimize`, `mo remove`, `mo installer` or an interactive `mo uninstall`; uninstalling starts the app's own registered uninstaller, and leftovers/setup files move only to the Recycle Bin via Windows, never permanently.
 - No administrator rights are requested. Burrow installs per user into `%LOCALAPPDATA%\Programs\Burrow`.
 - The uninstaller removes only the files Burrow installed, its own Start Menu shortcut and its icon cache (PNG files only), and removes the install folder only when it is empty. Mole and its settings are never touched.
 - Mole is updated only after the user clicks **Update**; the check itself never changes anything.
@@ -83,7 +85,7 @@ go test ./internal/...     # required before each commit
 
 ```
 main.go, app*.go         Wails entry point and bound backend methods
-wails.json               Wails project config (name, version 0.1.0, frontend scripts)
+wails.json               Wails project config (name, version 0.2.0, frontend scripts)
 internal/mole/           Locates mo.exe, runs allowed commands, parses their output
 internal/appview/        Screen state: status, disk hub, apps session, clean, history
 internal/update/         GitHub release check and Mole update steps
@@ -126,7 +128,6 @@ Mole keeps its own files (for example `%USERPROFILE%\.config\mole\`) as part of 
 
 ## Known limitations
 
-- Read-only: Clean and Uninstall stay disabled; Burrow cannot remove files or apps.
 - Windows only.
 - Requires Mole; screens show a "Mole is not installed" state when `mo.exe` cannot be found.
 - Disk results can be partial when Mole reports a partial scan; Burrow shows a notice instead of guessing.

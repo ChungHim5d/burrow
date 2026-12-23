@@ -1,41 +1,22 @@
 package recycle
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"Burrow/internal/audit"
 )
 
-// The comments in this package say Burrow itself never calls a permanent-
-// delete function in the Recycle Bin step. This test keeps that true: no
-// non-test, non-comment line of the recycle, setupfiles or uninstall packages
-// may call one.
+// TestRecycleStepHasNoPermanentDeleteCalls keeps the Recycle Bin step (and
+// every other Burrow package) free of permanent-delete, unlink and move calls.
+// It resolves renamed and dot imports and only allows Burrow's short list of
+// its own temp/state files in internal/testsandbox.
 func TestRecycleStepHasNoPermanentDeleteCalls(t *testing.T) {
-	banned := []string{"os.Remove(", "os.RemoveAll(", "DeleteFile", "RemoveDirectory", "SHFileOperation", "FO_DELETE", "os.Truncate("}
-	for _, dir := range []string{".", filepath.Join("..", "setupfiles"), filepath.Join("..", "uninstall")} {
-		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
-		if err != nil || len(files) == 0 {
-			t.Fatalf("no sources in %s: %v", dir, err)
-		}
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
-				continue
-			}
-			data, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i, line := range strings.Split(string(data), "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "//") {
-					continue
-				}
-				for _, b := range banned {
-					if strings.Contains(line, b) {
-						t.Errorf("%s:%d calls %s", f, i+1, b)
-					}
-				}
-			}
-		}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := audit.ScanNoPermanentDelete(root); len(hits) > 0 {
+		t.Fatalf("permanent delete/move calls found:\n  %v", hits)
 	}
 }

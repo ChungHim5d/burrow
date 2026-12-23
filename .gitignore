@@ -24,3 +24,6 @@ desktop.ini
 
 # Local check reports
 checks/
+
+# Local Paseo run history
+history/

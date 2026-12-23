@@ -1,7 +1,11 @@
 // Package mole runs Mole's mo command safely and parses its output.
 //
-// Only read-only commands are wrapped. There is no function that deletes
-// files, and arguments are always passed as a list, never a shell string.
+// Read-only and dry-run commands are wrapped for status, disk analysis, app
+// lists, history and clean previews. The one real deleting command, `mo
+// clean` with no other flags, is exposed only through CleanReal, which the
+// app calls after the user confirms a fresh preview; it has no timeout or
+// cancel and never passes paths. Arguments are always passed as a list, never
+// a shell string, and no administrator rights are requested.
 package mole
 
 import (
@@ -89,6 +93,10 @@ type Client struct {
 	StatusIdleTimeout time.Duration
 	// CleanListPath overrides the default clean-list.txt location (for tests).
 	CleanListPath string
+	// CleanWaitDelay bounds how long CleanReal waits for mo's output pipes
+	// after mo itself exited (a child process may hold them open). Zero means
+	// 30 seconds. It never stops mo while mo is still running.
+	CleanWaitDelay time.Duration
 	// ExtraEnv is appended to the inherited environment (for tests).
 	ExtraEnv []string
 	// Now is the clock used for the clean-list freshness check.

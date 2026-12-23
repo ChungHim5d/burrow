@@ -25,9 +25,16 @@ type CleanRealResult struct {
 	FinishedAt time.Time
 }
 
+// DefaultCleanWaitDelay is how long CleanReal waits for mo's output pipes to
+// close after mo itself has exited. A child process mo left behind can hold
+// the pipes open; after this delay the run counts as finished with mo's own
+// exit code. It never applies while mo is still running.
+const DefaultCleanWaitDelay = 30 * time.Second
+
 // CleanReal runs exactly `mo clean` with no other arguments, no shell, no
 // timeout and no cancellation. It is called only by the Clean flow after the
 // user confirms a preview. While it runs, KillAll and SetMoPath refuse.
+// WaitDelay bounds waiting for output pipes only after mo exited.
 // onStart (optional) receives the process id once started; onLine (optional)
 // receives each output line as it arrives, ANSI codes removed.
 func (c *Client) CleanReal(onStart func(pid int), onLine func(line string)) CleanRealResult {
@@ -67,6 +74,13 @@ func (c *Client) CleanReal(onStart func(pid int), onLine func(line string)) Clea
 	cmd.Env = env
 	cmd.Stdout = sink
 	cmd.Stderr = sink
+	delay := c.CleanWaitDelay
+	if delay <= 0 {
+		delay = DefaultCleanWaitDelay
+	}
+	// WaitDelay starts counting only after mo itself has exited (there is no
+	// context/deadline), then closes the output pipes; it never stops mo.
+	cmd.WaitDelay = delay
 
 	if err := cmd.Start(); err != nil {
 		clearActive()
@@ -103,9 +117,16 @@ func (c *Client) CleanReal(onStart func(pid int), onLine func(line string)) Clea
 	res.Output = StripANSI(res.RawOutput)
 	if waitErr != nil {
 		var ee *exec.ExitError
-		if errors.As(waitErr, &ee) {
+		switch {
+		case errors.Is(waitErr, exec.ErrWaitDelay):
+			// mo exited; a child still held its output open for WaitDelay.
+			// Count the run finished using mo's own exit code.
+			if cmd.ProcessState != nil {
+				res.ExitCode = cmd.ProcessState.ExitCode()
+			}
+		case errors.As(waitErr, &ee):
 			res.ExitCode = ee.ExitCode()
-		} else {
+		default:
 			res.Err = fmt.Errorf("mole: clean: %w", waitErr)
 		}
 	}
