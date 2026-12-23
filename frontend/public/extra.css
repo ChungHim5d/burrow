@@ -77,10 +77,10 @@ body.noglass .glass { --lens: none; --frost: 0px; --glass-a: .9; }
 .tools { position: relative; display: flex; gap: 12px; align-items: center; }
 .btn.drive { display: inline-flex; align-items: center; gap: 10px; padding: 0 20px 0 22px; }
 .btn.drive svg { width: 10px; height: 6px; fill: none; stroke: currentColor; stroke-width: 1.4; }
-.picker { position: absolute; z-index: 4; top: 60px; right: 0; width: 450px; max-height: calc(100vh - 170px); display: flex; flex-direction: column; border-radius: 26px; --glass-a: .84; --frost: 24px; }
+.picker { position: absolute; z-index: 4; top: 60px; right: 0; width: 450px; max-height: calc(100vh - 220px); display: flex; flex-direction: column; border-radius: 26px; --glass-a: .84; --frost: 24px; }
 [data-theme=dark] .picker { --glass-a: .82; }
-.picker > header { padding: 20px 24px 6px; }
-.picker .opts { overflow: auto; padding: 4px 10px; scrollbar-width: thin; }
+.picker > header { padding: 20px 24px 6px; flex: none; }
+.picker .opts { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 10px; scrollbar-width: thin; }
 .drv { display: flex; gap: 14px; padding: 12px 14px; border-radius: 18px; cursor: pointer; }
 .drv:hover { background: var(--hair); } .drv[aria-selected=true] { background: color-mix(in srgb, var(--acc) 14%, transparent); }
 .drv .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
@@ -90,7 +90,7 @@ body.noglass .glass { --lens: none; --frost: 0px; --glass-a: .9; }
 .drv .meta .linkbtn { min-height: 0; font-size: 13px; }
 .drv .note { margin-top: -2px; }
 .spin { display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; border-radius: 50%; border: 1.5px solid var(--faint); border-top-color: var(--acc); }
-.picker > footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 24px 20px; border-top: 1px solid var(--hair); }
+.picker > footer { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 24px 20px; border-top: 1px solid var(--hair); }
 .notice { display: flex; align-items: center; gap: 10px; align-self: flex-start; margin-top: -14px; padding: 9px 16px; border-radius: 16px; font-size: 14px; color: var(--ink); background: color-mix(in srgb, var(--acc2) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc2) 34%, transparent); }
 .notice svg { margin-top: 0; color: var(--acc); }
 .picker .notice { margin: 8px 0 0; align-self: stretch; }

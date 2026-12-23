@@ -131,7 +131,7 @@ func TestSaveSettingsRoundTripAndBrokenFileFallback(t *testing.T) {
 	}
 
 	// A broken/unknown/future file falls back per field and never crashes.
-	broken := `{"theme":"future","glass":"yes","start":"last","defaultDrive":"q:","dailyCheck":false,"unknown":{"future":1}}`
+	broken := `{"theme":"future","glass":"yes","start":"settings","defaultDrive":"q:","dailyCheck":false,"lastPage":"settings","unknown":{"future":1}}`
 	if err := os.WriteFile(h.settings, []byte(broken), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +221,9 @@ func TestProtectedListAndOpenFixedPath(t *testing.T) {
 	if len(h.openedPaths()) != 0 {
 		t.Fatalf("opener called for missing file: %v", h.openedPaths())
 	}
+	if _, err := os.Stat(h.protected); !os.IsNotExist(err) {
+		t.Fatalf("protected list file must never be created by Burrow: %v", err)
+	}
 	// Create the file with comments and blanks (synthetic).
 	content := "# my list\n\n%USERPROFILE%\\Documents\nD:\\Backups\r\n"
 	if err := os.MkdirAll(filepath.Dir(h.protected), 0o755); err != nil {
@@ -284,7 +287,8 @@ func TestMoleInfoTypesAndChooseLocation(t *testing.T) {
 		{"scoop line", mk(`other\mo.exe`), "Mole version 1.48.0\r\nInstall: Scoop", "Scoop", false},
 		{"winget", mk(`AppData\Local\Microsoft\WinGet\Packages\tw93.MoleCLI_x\mo.exe`), "Mole version 1.48.0", "WinGet", false},
 		{"git", mk(`src\mole\bin\mo.exe`), "Mole version 1.48.0", "Git", true},
-		{"other", mk(`portable\mo.exe`), "Mole version 1.48.0\r\nInstall: Portable", "Other", false},
+		{"installer", mk(`AppData\Local\Programs\mole-cli\mo.exe`), "Mole version 1.48.0\r\nInstall: Portable", "Installer", false},
+		{"unknown", mk(`portable\mo.exe`), "Mole version 1.48.0\r\nInstall: Portable", "Unknown", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -342,7 +346,7 @@ func TestMoleInfoTypesAndChooseLocation(t *testing.T) {
 		t.Fatalf("client path = %q, %v", p, err)
 	}
 	st := h.app.GetSettings()
-	if st.Mole.Found != "Chosen manually in Settings" || st.Mole.Install != "Other" {
+	if st.Mole.Found != "Chosen manually in Settings" || st.Mole.Install != "Unknown" {
 		t.Fatalf("mole info after choose = %+v", st.Mole)
 	}
 	// Default validator refuses a missing file without running mo.
@@ -679,5 +683,55 @@ func TestChooseFolderRefusesNetworkPathsPlainly(t *testing.T) {
 	}
 	if len(h.analyses) != 0 {
 		t.Fatalf("bad folders started a scan: %v", h.analyses)
+	}
+}
+
+func TestSetLastPageSavesOnlyRealPages(t *testing.T) {
+	h := newSettingsHarness(t)
+	// First a normal save, then remember real pages.
+	if _, err := h.app.SaveSettings(settings.Settings{Theme: "light", Glass: true, Start: settings.StartLast, DefaultDrive: "C", DailyCheck: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.app.ensureSettingsLoaded(); got.Start != settings.StartLast || got.LastPage != "" {
+		t.Fatalf("after save = %+v", got)
+	}
+	if err := h.app.SetLastPage("apps"); err != nil {
+		t.Fatalf("SetLastPage apps: %v", err)
+	}
+	got := h.app.ensureSettingsLoaded()
+	if got.LastPage != "apps" || got.Start != settings.StartLast || got.Theme != "light" {
+		t.Fatalf("settings after apps = %+v", got)
+	}
+	// Never save Settings (or any unknown value) as the last page.
+	for _, bad := range []string{"settings", "last", "", "future", "Settings"} {
+		if err := h.app.SetLastPage(bad); err != nil {
+			t.Fatalf("SetLastPage(%q): %v", bad, err)
+		}
+	}
+	if got := h.app.ensureSettingsLoaded(); got.LastPage != "apps" {
+		t.Fatalf("bad page overwrote lastPage: %+v", got)
+	}
+	// A fresh app still reads start last + lastPage apps; SaveSettings keeps it.
+	a2 := NewApp()
+	defer a2.stopAll()
+	a2.settingsPath = h.settings
+	a2.windowsDrive = "C"
+	init := a2.Init().Settings
+	if init.Start != settings.StartLast || init.LastPage != "apps" {
+		t.Fatalf("reloaded settings = %+v", init)
+	}
+	st, err := a2.SaveSettings(init)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Settings.LastPage != "apps" || st.Settings.Start != settings.StartLast {
+		t.Fatalf("saved settings = %+v", st.Settings)
+	}
+	// Reset clears the remembered page.
+	if _, err := a2.ResetSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if got := a2.ensureSettingsLoaded(); got.LastPage != "" || got.Start != settings.StartStatus {
+		t.Fatalf("after reset = %+v", got)
 	}
 }

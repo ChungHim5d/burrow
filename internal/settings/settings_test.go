@@ -25,7 +25,7 @@ func TestLoadFallsBackPerField(t *testing.T) {
 	path := filepath.Join(dir, "settings.json")
 	// Valid theme, glass wrong type, old "last" start, valid lowercase drive,
 	// dailyCheck wrong type, future/unknown fields.
-	data := `{"theme":"dark","glass":"yes","start":"last","defaultDrive":"d:","dailyCheck":1,"molePath":123,"future":{"x":1}}`
+	data := `{"theme":"dark","glass":"yes","start":"settings","defaultDrive":"d:","dailyCheck":1,"molePath":123,"lastPage":"settings","future":{"x":1}}`
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +47,9 @@ func TestLoadFallsBackPerField(t *testing.T) {
 	}
 	if s.MolePath != "" {
 		t.Errorf("invalid molePath = %q, want empty", s.MolePath)
+	}
+	if s.LastPage != "" {
+		t.Errorf("settings must never be stored as lastPage, got %q", s.LastPage)
 	}
 
 	// Each field can be valid on its own while its neighbours are broken.
@@ -154,7 +157,7 @@ func TestSaveRoundTripAtomicAndResetIcons(t *testing.T) {
 
 func TestValidateKeepsInvalidFieldsAndMolePath(t *testing.T) {
 	cur := Settings{Theme: ThemeDark, Glass: true, Start: StartClean, DefaultDrive: "C", DailyCheck: true, MolePath: `D:\mo.exe`}
-	in := Settings{Theme: "neon", Glass: false, Start: "last", DefaultDrive: "e:", DailyCheck: false, MolePath: `C:\evil.exe`}
+	in := Settings{Theme: "neon", Glass: false, Start: "settings", DefaultDrive: "e:", DailyCheck: false, MolePath: `C:\evil.exe`, LastPage: "history"}
 	out := Validate(in, cur, "C")
 	if out.Theme != ThemeDark || out.Start != StartClean {
 		t.Fatalf("invalid fields should keep current: %+v", out)
@@ -168,6 +171,9 @@ func TestValidateKeepsInvalidFieldsAndMolePath(t *testing.T) {
 	if out.MolePath != cur.MolePath {
 		t.Fatalf("MolePath must come only from ChooseMoleLocation, got %q", out.MolePath)
 	}
+	if out.LastPage != cur.LastPage {
+		t.Fatalf("LastPage must come only from SetLastPage, got %q", out.LastPage)
+	}
 	// A broken drive field keeps the current one.
 	out = Validate(Settings{Theme: ThemeLight, Start: StartStatus, DefaultDrive: "??"}, cur, "C")
 	if out.DefaultDrive != "C" || out.Theme != ThemeLight {
@@ -175,5 +181,47 @@ func TestValidateKeepsInvalidFieldsAndMolePath(t *testing.T) {
 	}
 	if strings.Contains(out.MolePath, "evil") {
 		t.Fatal("input MolePath leaked")
+	}
+}
+
+func TestStartLastAndLastPage(t *testing.T) {
+	if !ValidStart(StartLast) || !ValidStart("last") {
+		t.Fatal("last should be a valid start page")
+	}
+	if ValidStart("settings") || ValidStart("lastpage") {
+		t.Fatal("settings/unknown must not be valid start pages")
+	}
+	for _, p := range []string{"status", "clean", "disk", "apps", "history"} {
+		if !ValidPage(p) {
+			t.Errorf("ValidPage(%q) = false", p)
+		}
+	}
+	for _, p := range []string{"settings", "last", "", "future"} {
+		if ValidPage(p) {
+			t.Errorf("ValidPage(%q) = true, want false", p)
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"start":"last","lastPage":"clean"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := Load(path, "C")
+	if got.Start != StartLast || got.LastPage != "clean" {
+		t.Fatalf("loaded = %+v", got)
+	}
+	// An invalid lastPage falls back to empty while start stays valid.
+	if err := os.WriteFile(path, []byte(`{"start":"last","lastPage":"settings"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = Load(path, "C")
+	if got.Start != StartLast || got.LastPage != "" {
+		t.Fatalf("invalid lastPage loaded = %+v", got)
+	}
+	// Start "last" can be saved and Validate keeps the current LastPage.
+	cur := Settings{Theme: ThemeSystem, Glass: true, Start: StartLast, DefaultDrive: "C", DailyCheck: true, LastPage: "apps"}
+	out := Validate(Settings{Start: StartLast, LastPage: "history", Theme: ThemeSystem, Glass: true, DefaultDrive: "C", DailyCheck: true}, cur, "C")
+	if out.Start != StartLast || out.LastPage != "apps" {
+		t.Fatalf("validate = %+v", out)
 	}
 }

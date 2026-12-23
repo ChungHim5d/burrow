@@ -299,7 +299,7 @@
         const detailsHtml = open ? `<span class="small mut" style="display:block;margin:12px 0 4px;line-height:1.65">${details.map(fileLabel).join('<br>') || 'No details listed.'}</span>` : '';
         return `<div class="row ${tone(i)}${open ? ' open' : ''}"><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide details' : toggle}</span>${detailsHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
       }).join('');
-      return head(headline, sub, `<span class="source">Checks Mole's own list of places.</span>`) +
+      return head(headline, sub, `<span class="source">Checks Mole's own list of places, not whole drives.</span>`) +
         `<div class="bands" aria-hidden="true">${bands}</div>
         <section class="glass panel list">${rows}</section>
         <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn(btnLabel, 'clean', 'main', true)}</footer>`;
@@ -396,11 +396,11 @@
       const lastChecked = si.lastCheck ? `Last checked ${esc(fmtWhenLong(si.lastCheck))}.` : 'Not checked yet.';
       const noticeTag = D.update && D.update.available ? ` <span class="tag acc">${esc(D.update.available)} ready</span>` : '';
       const left = [
-        panel('Appearance', row('Theme', 'System follows Windows.', segBtn([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], S.theme)) +
+        panel('Appearance', row('Theme', S.theme === 'system' ? 'System follows Windows.' : '', segBtn([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], S.theme)) +
           row('Glass effect', 'Turn off for plain panels. Uses less power.', tog('glass', S.glass, 'Glass effect', 'glass'))),
-        panel('Start page', row('Open Burrow on', 'The page you see first.', `<select class="select" id="start-page" data-setting="start" aria-label="Start page">${[['status', 'Status'], ['clean', 'Clean'], ['disk', 'Disk'], ['apps', 'Apps'], ['history', 'History']].map(([v, l]) => `<option value="${v}" ${v === S.start ? 'selected' : ''}>${l}</option>`).join('')}</select>`)),
+        panel('Start page', row('Open Burrow on', 'The page you see first.', `<select class="select" id="start-page" data-setting="start" aria-label="Start page">${[['status', 'Status'], ['clean', 'Clean'], ['disk', 'Disk'], ['apps', 'Apps'], ['history', 'History'], ['last', 'Last page used']].map(([v, l]) => `<option value="${v}" ${v === S.start ? 'selected' : ''}>${l}</option>`).join('')}</select>`)),
         panel('Drives', row('Disk opens on', 'Usually the Windows drive.', `<select class="select" id="default-drive" data-setting="defaultDrive" aria-label="Default drive">${driveOpts.map(([v, l]) => `<option value="${esc(v)}" ${v === S.defaultDrive ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`) +
-          `<p class="note" style="margin:0 0 14px">${INFO}<span>USB and network drives are never scanned on their own.</span></p>`),
+          `<p class="note" style="margin:14px 0 14px">${INFO}<span>USB and network drives are never scanned on their own.</span></p>`),
         panel('Updates', row('Check for updates daily', lastChecked, tog('daily', S.dailyCheck, 'Check for updates daily', 'dailyCheck')) +
           `<dl class="kv"><dt>Burrow</dt><dd class="num">${esc(si.burrowVersion || 'Unknown')}</dd><dt>Mole</dt><dd class="num">${esc(mole.version || 'Unknown')}${noticeTag}</dd></dl>` +
           `<div class="set-row"><p class="note" style="margin:0">${INFO}<span>Burrow only checks. Nothing installs until you click Update.</span></p><button class="pbtn" data-do="settings-check">Check now</button></div>`)
@@ -408,8 +408,8 @@
       const right = [
         panel('Mole', `<dl class="kv" style="padding-top:10px"><dt>Location</dt><dd class="cut path" title="${esc(mole.path || '')}">${esc(mole.path || 'Not found')}</dd><dt>Installed with</dt><dd>${esc(mole.install || 'Unknown')}</dd><dt>How</dt><dd>${esc(mole.found || 'Unknown')}</dd></dl>` +
           `<div class="set-row"><span class="small mut">Burrow looks for Mole on its own.</span><button class="pbtn" data-do="choose-mole">Choose another location…</button></div>`),
-        panel('Protected places', `<p class="small mut" style="margin:0 0 8px">Mole never cleans these. The list belongs to Mole, so it is shown here read-only.</p><p class="small mut cut path" style="margin:0 0 12px" title="${esc(prot.file || '')}">${esc(prot.file || 'File location unknown')}</p><ul class="well">${(prot.items || []).length ? prot.items.map(p => `<li class="cut">${esc(p)}</li>`).join('') : `<li class="mut" style="list-style:none">${prot.exists ? 'No protected places are listed.' : 'Mole has not created this file yet.'}</li>`}</ul>` +
-          row(`${(prot.items || []).length} places`, prot.exists ? 'Edit the file, then come back.' : 'The file does not exist yet.', `<button class="pbtn" data-do="open-protected" ${prot.exists ? '' : 'disabled'}>Open the list file</button>`)),
+        panel('Protected places', `<p class="small mut" style="margin:0 0 8px">Mole never cleans these. The list belongs to Mole, so it is shown here read-only. Mole also has built-in protected places that aren't listed here.</p><p class="small mut cut path" style="margin:0 0 12px" title="${esc(prot.file || '')}">${esc(prot.file || 'File location unknown')}</p><ul class="well">${(prot.items || []).length ? prot.items.map(p => `<li class="cut">${esc(p)}</li>`).join('') : `<li class="mut" style="list-style:none">No extra places yet</li>`}</ul>` +
+          row(`${(prot.items || []).length} places`, prot.exists ? 'Edit the file, then come back.' : 'No extra places yet', `<button class="pbtn" data-do="open-protected" ${prot.exists ? '' : 'disabled'}>Open the list file</button>`)),
         panel('Data', row("Burrow's logs", 'Useful when something goes wrong.', `<button class="pbtn" data-do="open-logs">Open log folder</button>`) +
           (ui.resetConfirm ? `<div class="confirm" role="alertdialog" aria-label="Reset settings"><div><span class="med">Reset all settings?</span><span class="small mut" style="display:block;margin-top:3px">Theme, start page and drives go back to default.</span></div><div><button class="pbtn" data-do="reset-cancel">Cancel</button><button class="pbtn danger" data-do="reset">Reset</button></div></div>`
             : row('Reset settings', 'Back to how Burrow first started. Logs are kept.', `<button class="pbtn" data-do="reset-ask">Reset settings…</button>`))),
@@ -501,8 +501,9 @@
     const all = sortedApps(), max = (all[0] && all[0].size_bytes) || 1;
     const pickId = ((all.find(a => a.id === ui.app) || all[0]) || {}).id;
     const rows = list.slice(start, end).map(a => {
-      const ver = a.version ? esc(a.version) : 'Unknown';
-      return `<button class="app-row" data-app="${esc(a.id)}" aria-pressed="${a.id === pickId}">${icoSlot('app', a.id, 72, 36, a.name)}<span class="app-text"><span class="med cut">${esc(a.name)}</span><span class="small mut cut">${ver} · ${size(a.size_bytes)}</span></span>${bar(a.size_bytes ? Math.max(1.5, a.size_bytes / max * 100) : 0)}</button>`;
+      // If the version is unknown, the list row shows only the size.
+      const subline = a.version ? `${esc(a.version)} · ${size(a.size_bytes)}` : size(a.size_bytes);
+      return `<button class="app-row" data-app="${esc(a.id)}" aria-pressed="${a.id === pickId}">${icoSlot('app', a.id, 72, 36, a.name)}<span class="app-text"><span class="med cut">${esc(a.name)}</span><span class="small mut cut">${subline}</span></span>${bar(a.size_bytes ? Math.max(1.5, a.size_bytes / max * 100) : 0)}</button>`;
     }).join('');
     const top = start * ROW_H, bottom = (list.length - end) * ROW_H;
     return (top ? `<div style="height:${top}px"></div>` : '') + rows + (bottom ? `<div style="height:${bottom}px"></div>` : '');
@@ -550,6 +551,8 @@
           checks: [...document.querySelectorAll('input[data-clean]')].map(i => { const r = i.getBoundingClientRect(); return `${i.dataset.clean}:${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}`; }),
           list: al ? (() => { const rows = al.querySelectorAll('.app-row'), r = rows[0] && rows[0].getBoundingClientRect(); return { top: al.scrollTop, rows: rows.length, height: al.scrollHeight, client: al.clientHeight, first: r ? [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)] : null }; })() : null,
           mainScroll: m ? m.scrollTop : 0,
+          mainTop: m ? Math.round(m.getBoundingClientRect().top) : 0,
+          picker: (() => { const p = document.querySelector('.picker'); if (!p) return null; const o = p.querySelector('.opts'), f = p.querySelector('footer'); const pr = p.getBoundingClientRect(), fr = f && f.getBoundingClientRect(), or = o && o.getBoundingClientRect(); return { optsScroll: o ? o.scrollHeight : 0, optsClient: o ? o.clientHeight : 0, optsTop: or ? Math.round(or.top) : 0, footerTop: fr ? Math.round(fr.top) : 0, footerBottom: fr ? Math.round(fr.bottom) : 0, pickerBottom: Math.round(pr.bottom), viewport: window.innerHeight, rows: p.querySelectorAll('.drv').length }; })(),
           text: m ? m.innerText : ''
         }));
       } catch (e) {}
@@ -807,9 +810,16 @@
     if (ui.section === 'apps') draw();
   }
 
+  function rememberPage(section) {
+    if (!BACKEND || !BACKEND.SetLastPage) return;
+    if (section === 'settings' || !ALL_SECTIONS.includes(section)) return;
+    Promise.resolve(call('SetLastPage', section)).catch(() => {});
+  }
+
   function go(section) {
     if (!ALL_SECTIONS.includes(section)) return;
     ui.section = section; ui.notice = ''; ui.appError = ''; ui.pickerOpen = false;
+    if (section !== 'settings') rememberPage(section);
     if (section === 'settings') { ui.resetConfirm = false; ui.settingsError = ''; draw(true); loadSettings(); return; }
     if (D.disabled[section]) { draw(true); return; }
     if (section === 'status') { draw(true); nudgeStatus(); return; }
@@ -1104,8 +1114,13 @@
       D.debug = !!init.debug;
       if (init.drive) D.drive = init.drive;
       applySettingsLook();
-      if (!q.get('section') && D.settings.start && ALL_SECTIONS.includes(D.settings.start) && D.settings.start !== 'settings') {
-        ui.section = D.settings.start;
+      if (!q.get('section') && D.settings.start && (D.settings.start === 'last' || ALL_SECTIONS.includes(D.settings.start))) {
+        if (D.settings.start === 'last') {
+          const lp = D.settings.lastPage;
+          ui.section = (lp && lp !== 'settings' && lp !== 'last' && ALL_SECTIONS.includes(lp)) ? lp : 'status';
+        } else if (D.settings.start !== 'settings') {
+          ui.section = D.settings.start;
+        }
       }
     } catch (e) { /* the screens show their own errors when they load */ }
     applyUpdate();

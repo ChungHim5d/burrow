@@ -17,7 +17,7 @@ import (
 // MoleInfo is where Burrow found Mole and what it is.
 type MoleInfo struct {
 	Path    string `json:"path"`
-	Install string `json:"install"` // Scoop | WinGet | Git | Other
+	Install string `json:"install"` // Scoop | WinGet | Git | Installer | Unknown
 	Found   string `json:"found"`   // Found on its own | Chosen in Settings
 	Version string `json:"version"`
 	OK      bool   `json:"ok"`
@@ -77,8 +77,11 @@ func readProtected(path string) ProtectedInfo {
 	return info
 }
 
-func kindLabel(k update.Kind) string {
-	switch k {
+// installLabel names how Mole was installed. Scoop, WinGet and Git are
+// detected from the path and `mo --version`; the Mole installer's
+// Programs\mole-cli folder becomes "Installer"; anything else is Unknown.
+func installLabel(path, versionRaw string, isDir func(string) bool) string {
+	switch update.DetectKind(path, versionRaw, isDir) {
 	case update.KindScoop:
 		return "Scoop"
 	case update.KindWinGet:
@@ -86,7 +89,11 @@ func kindLabel(k update.Kind) string {
 	case update.KindGit:
 		return "Git"
 	}
-	return "Other"
+	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
+	if strings.Contains(p, "/programs/mole-cli/") {
+		return "Installer"
+	}
+	return "Unknown"
 }
 
 // validMolePath re-checks a saved mo.exe location by running only `mo --version`.
@@ -147,7 +154,7 @@ func (a *App) moleInfo(ctx context.Context) MoleInfo {
 		if stale {
 			info.Found = "Saved location no longer works"
 		}
-		info.Install = "Other"
+		info.Install = "Unknown"
 		return info
 	}
 	info.Path = path
@@ -166,7 +173,7 @@ func (a *App) moleInfo(ctx context.Context) MoleInfo {
 		st, statErr := os.Stat(p)
 		return statErr == nil && st.IsDir()
 	}
-	info.Install = kindLabel(update.DetectKind(path, raw, isDir))
+	info.Install = installLabel(path, raw, isDir)
 	if cur.MolePath != "" {
 		info.Found = "Chosen manually in Settings"
 	} else if stale {
@@ -222,6 +229,25 @@ func (a *App) SaveSettings(in settings.Settings) (SettingsState, error) {
 		return a.GetSettings(), err
 	}
 	return a.GetSettings(), nil
+}
+
+// SetLastPage remembers the page just opened so "Last page used" can start
+// there next time. Settings and unknown values are ignored and never saved.
+func (a *App) SetLastPage(page string) error {
+	if !settings.ValidPage(page) {
+		return nil
+	}
+	a.ensureSettingsLoaded()
+	a.settingsMu.Lock()
+	if a.appSettings.LastPage == page {
+		a.settingsMu.Unlock()
+		return nil
+	}
+	a.appSettings.LastPage = page
+	out := a.appSettings
+	path := a.settingsPath
+	a.settingsMu.Unlock()
+	return settings.Save(path, out)
 }
 
 // ResetSettings saves the defaults and removes %LOCALAPPDATA%\Burrow\icons

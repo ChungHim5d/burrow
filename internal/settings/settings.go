@@ -21,6 +21,7 @@ const (
 	StartDisk    = "disk"
 	StartApps    = "apps"
 	StartHistory = "history"
+	StartLast    = "last"
 )
 
 // Settings is Burrow's saved configuration. MolePath is a validated mo.exe
@@ -32,6 +33,9 @@ type Settings struct {
 	DefaultDrive string `json:"defaultDrive"`
 	DailyCheck   bool   `json:"dailyCheck"`
 	MolePath     string `json:"molePath,omitempty"`
+	// LastPage is the last real page visited (never Settings); used when
+	// Start is "last".
+	LastPage string `json:"lastPage,omitempty"`
 }
 
 // Default returns the settings used on first launch (and after Reset).
@@ -65,6 +69,16 @@ func ValidTheme(s string) bool {
 
 // ValidStart reports whether s is a start page Burrow offers.
 func ValidStart(s string) bool {
+	switch s {
+	case StartStatus, StartClean, StartDisk, StartApps, StartHistory, StartLast:
+		return true
+	}
+	return false
+}
+
+// ValidPage reports whether s is a real page that can be remembered as the
+// last page used. Settings is deliberately not a page here.
+func ValidPage(s string) bool {
 	switch s {
 	case StartStatus, StartClean, StartDisk, StartApps, StartHistory:
 		return true
@@ -143,6 +157,9 @@ func Load(path, windowsDrive string) Settings {
 	}
 	if v, ok := decodeString(raw["molePath"]); ok && strings.TrimSpace(v) != "" {
 		s.MolePath = strings.TrimSpace(v)
+	}
+	if v, ok := decodeString(raw["lastPage"]); ok && ValidPage(v) {
+		s.LastPage = v
 	}
 	return s
 }
@@ -230,6 +247,7 @@ func Validate(in, current Settings, windowsDrive string) Settings {
 	out.Glass = in.Glass
 	out.DailyCheck = in.DailyCheck
 	out.MolePath = current.MolePath
+	out.LastPage = current.LastPage
 	if NormalizeLetter(out.DefaultDrive) == "" {
 		out.DefaultDrive = NormalizeLetter(windowsDrive)
 	}
