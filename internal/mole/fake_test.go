@@ -87,6 +87,12 @@ func runFake(mode string) int {
 			return 2
 		}
 		return emitTestdata("analyze-null.json")
+	case "analyze-space":
+		if err := expectArgs("analyze", "--json", `D:\My Data Folder\Sub Folder`); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		return emitTestdata("analyze.json")
 	case "uninstall":
 		if err := expectArgs("uninstall", "--list"); err != nil {
 			fmt.Fprintln(os.Stderr, err)

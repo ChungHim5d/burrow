@@ -86,6 +86,10 @@ func (a *App) CheckUpdate(force bool) UpdateState {
 	a.checkMu.Lock()
 	defer a.checkMu.Unlock()
 
+	// Automatic daily checks respect the Settings switch; "Check now" always works.
+	if !force && !a.ensureSettingsLoaded().DailyCheck {
+		return a.GetUpdateState()
+	}
 	version, err := a.moVersionFn(a.rootCtx)
 	if err != nil {
 		a.updateMu.Lock()

@@ -92,6 +92,22 @@ type Client struct {
 
 	procMu sync.Mutex
 	procs  map[*os.Process]struct{}
+
+	pathMu sync.RWMutex
+}
+
+// SetMoPath changes the mo.exe Burrow uses (a location chosen in Settings).
+// Empty returns to finding mo.exe automatically.
+func (c *Client) SetMoPath(path string) {
+	c.pathMu.Lock()
+	c.MoPath = path
+	c.pathMu.Unlock()
+}
+
+func (c *Client) moPath() string {
+	c.pathMu.RLock()
+	defer c.pathMu.RUnlock()
+	return c.MoPath
 }
 
 // track records a running mo process so KillAll can stop it on shutdown.
@@ -158,11 +174,11 @@ func (c *Client) Active() int {
 
 // resolve returns the mo.exe path or ErrNotInstalled.
 func (c *Client) resolve() (string, error) {
-	if c.MoPath != "" {
-		if info, err := os.Stat(c.MoPath); err != nil || info.IsDir() {
-			return "", fmt.Errorf("%w: %s", ErrNotInstalled, c.MoPath)
+	if mp := c.moPath(); mp != "" {
+		if info, err := os.Stat(mp); err != nil || info.IsDir() {
+			return "", fmt.Errorf("%w: %s", ErrNotInstalled, mp)
 		}
-		return c.MoPath, nil
+		return mp, nil
 	}
 	return FindMo()
 }

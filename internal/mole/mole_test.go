@@ -387,6 +387,14 @@ func TestAnalyzeErrors(t *testing.T) {
 	}
 }
 
+func TestAnalyzePassesPathAsSeparateArgument(t *testing.T) {
+	// The fake mo checks its argument list exactly: ["analyze", "--json", path].
+	path := `D:\My Data Folder\Sub Folder`
+	if _, err := fakeClient(t, "analyze-space").Analyze(context.Background(), path); err != nil {
+		t.Fatalf("Analyze with spaces: %v", err)
+	}
+}
+
 func TestUninstallList(t *testing.T) {
 	if DefaultListTimeout != 3*time.Minute {
 		t.Fatalf("DefaultListTimeout = %s, want 3m", DefaultListTimeout)

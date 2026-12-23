@@ -69,6 +69,7 @@ type RecentView struct {
 type StatusPayload struct {
 	Status  *StatusView `json:"status"`
 	Recent  RecentView  `json:"recent"`
+	Drives  []DriveInfo `json:"drives"`
 	Error   string      `json:"error"`
 	Missing bool        `json:"missing"`
 	Paused  bool        `json:"paused"`

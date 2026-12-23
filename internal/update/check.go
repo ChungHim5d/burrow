@@ -206,6 +206,11 @@ func (c *Checker) Check(ctx context.Context, installedText string, force bool) (
 	return noticeFor(installedText, st.Available, st.Notes), nil
 }
 
+// LastChecked returns when the last successful check ran (zero if never).
+func (c *Checker) LastChecked() time.Time {
+	return c.loadState().LastChecked
+}
+
 // Cached returns the notice saved by the last successful check without any
 // network call. It compares the cached available version with the installed
 // version recorded at that check.

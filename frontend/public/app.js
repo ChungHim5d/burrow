@@ -8,23 +8,28 @@
     if (!BACKEND || !BACKEND[name]) return Promise.reject(new Error('The backend is not connected.'));
     return BACKEND[name](...args);
   };
-  const secParam = (q.get('section') || 'status').toLowerCase();
+  const secParam = (q.get('section') || '').toLowerCase();
+  const ALL_SECTIONS = [...SECTIONS.map(s => s.toLowerCase()), 'settings'];
   const ui = {
-    section: SECTIONS.some(s => s.toLowerCase() === secParam) ? secParam : 'status',
-    off: new Set(), cleanOpen: new Set(), folder: null, app: null, search: '', appListScroll: 0, appError: '', notice: ''
+    section: ALL_SECTIONS.includes(secParam) ? secParam : 'status',
+    off: new Set(), cleanOpen: new Set(), folder: null, app: null, search: '', appListScroll: 0, appError: '', notice: '',
+    pickerOpen: false, resetConfirm: false, settingsMessage: '', settingsError: ''
   };
 
   // No sample data lives here: everything starts empty until the backend answers.
   const D = {
     now: '', actions: { clean: false, uninstall: false }, update: null,
     disabled: {}, checkMessage: '', checking: false, updateBusy: false, updateProgress: '', updateMessage: '',
-    status: null, recent: { cpu: [], memory: [], network: [] },
+    status: null, recent: { cpu: [], memory: [], network: [] }, drives: [],
+    settings: { theme: 'system', glass: true, start: 'status', defaultDrive: 'C', dailyCheck: true },
+    settingsInfo: null,
     clean: [], cleanHeadline: { bytes: null, items: null }, cleanPlaces: 0,
     drive: { path: 'C:\\', total: null, free: null },
     disk: {
       scanning: false, kind: '', targetName: '', startedAt: 0, error: '', cancelled: false, missing: false,
       hasScan: false, scannedAt: 0, path: 'C:\\', name: 'C:', scanStatus: '', partial: false, unscanned: null,
-      totalSize: null, entries: [], breadcrumb: [], canBack: false
+      totalSize: null, entries: [], breadcrumb: [], canBack: false,
+      drives: [], target: null, notice: '', canAutoScan: false
     },
     analyze: {}, biggestFiles: {}, apps: [], history: { sessions: [] }, debug: false,
     appsScan: { scanning: false, startedAt: 0, error: '', missing: false, cancelled: false, hasList: false, scannedAt: 0, fromCache: false },
@@ -63,6 +68,7 @@
   const btn = (label, action, cls = '', off = false, id = '') => `<button class="glass btn ${cls}" ${id ? `id="${id}"` : ''} data-do="${action}" ${off ? 'disabled' : ''}>${esc(label)}</button>`;
   const bar = pct => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
   const elapsed = start => `<span class="mut small num" data-elapsed="${start || 0}">Elapsed 0:00</span>`;
+  const elapsedShort = start => `<span class="num" data-elapsed-short="${start || 0}">0:00</span>`;
 
   function spark(values) {
     const v = (values || []).slice();
@@ -77,6 +83,15 @@
     const t = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + t;
   };
+  const fmtWhenLong = ms => {
+    const d = new Date(ms), now = new Date();
+    const t = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? 'today at ' + t : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' at ' + t;
+  };
+  const TYPES = { windows: 'Windows drive', fixed: 'Fixed drive', usb: 'USB drive', network: 'Network drive' };
+  const TAGS = { windows: 'Windows', fixed: 'Fixed', usb: 'USB', network: 'Network' };
+  const INFO = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg>';
+  const usedPct = d => d.total != null && d.free != null && d.total > 0 ? (d.total - d.free) / d.total * 100 : 0;
 
   function diskParts() {
     const k = D.disk, entries = k.entries || [];
@@ -120,6 +135,22 @@
     el.innerHTML = `<svg viewBox="0 0 600 ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>${labels}`;
   }
 
+  function pickerHtml() {
+    const k = D.disk, drives = k.drives || [];
+    const row = d => {
+      const outside = d.type === 'usb' || d.type === 'network';
+      const when = d.scanning
+        ? `<span><span class="spin"></span>Scanning, ${elapsedShort(k.startedAt)} · <button class="linkbtn" data-do="cancel">Cancel</button></span>`
+        : `<span>${d.scannedAt ? 'Scanned ' + esc(fmtWhenLong(d.scannedAt)) : 'Never scanned'}</span>`;
+      return `<div class="drv" role="option" tabindex="0" data-drive="${esc(d.letter)}" aria-selected="${!!d.current}"><span class="letter">${esc(d.letter)}</span><div class="grow">
+        <div class="top"><span><span class="med cut">${esc(d.label)}</span><span class="tag">${esc(TYPES[d.type] || 'Drive')}</span>${d.default ? '<span class="tag acc">Default</span>' : ''}</span></div>
+        ${bar(usedPct(d))}<div class="meta"><span class="num">${d.free == null || d.total == null ? 'Space Unknown' : size(d.free) + ' free of ' + size(d.total)}</span>${when}</div>${outside ? `<div class="note">${INFO}<span>Won't scan until you click</span></div>` : ''}</div></div>`;
+    };
+    return `<section class="glass picker" role="dialog" aria-label="Choose a drive"><header><h2 style="font-size:20px">Choose a drive</h2>${k.notice ? `<div class="notice">${INFO}<span>${esc(k.notice)}</span></div>` : ''}</header>
+      <div class="opts" role="listbox">${drives.map(row).join('') || '<p class="mut small" style="padding:8px 14px">No drives found.</p>'}</div>
+      <footer><span class="small mut">Or look at one folder only.</span><button class="pbtn" data-do="choose-folder">Choose a folder…</button></footer></section>`;
+  }
+
   const screens = {
     status() {
       const s = D.status;
@@ -140,11 +171,16 @@
       const netVal = n && n.rx_rate_mbs != null ? n.rx_rate_mbs.toFixed(1) : 'Unknown';
       const netUnit = n && n.rx_rate_mbs != null ? 'MB/s' : '';
       const netNote = n && n.tx_rate_mbs != null ? n.tx_rate_mbs.toFixed(1) + ' MB/s up' : 'Upload Unknown';
+      // Other drives come from Windows (letter, label, type, total, free).
+      const drives = (D.drives && D.drives.length) ? D.drives
+        : ((s.disks || []).map(d => ({ letter: d.mount, label: 'Drive ' + d.mount, type: d.mount === 'C' ? 'windows' : 'fixed', total: d.total, free: d.total != null && d.used != null ? d.total - d.used : null })));
+      const others = drives.slice(1);
+      const driveStrip = others.length ? `<section><div class="status-sub"><span>Other drives</span><span>${drives.length} drives in this PC</span></div><div class="glass panel drives" style="--n:${others.length}">${others.map(d => `<div class="tile"><span class="letter">${esc(d.letter)}</span><div class="grow"><div class="between"><span class="med cut">${esc(d.label)}</span><span class="tag">${TAGS[d.type] || 'Fixed'}</span></div>${bar(usedPct(d))}<span class="small mut num cut">${d.free == null || d.total == null ? 'Space Unknown' : size(d.free) + ' free of ' + size(d.total)}</span></div></div>`).join('')}</div></section>` : '';
       const procs = s.top_processes;
       const procRows = procs == null
         ? '<tr><td colspan="3" class="mut">Reading what is busy right now…</td></tr>'
         : procs.length
-          ? procs.slice(0, 4).map(p => `<tr><td class="cut">${esc(p.name)}</td><td class="mut num">${size(p.memory_bytes)}</td><td class="num">${p.cpu == null ? 'Unknown' : p.cpu.toFixed(1) + '%'}</td></tr>`).join('')
+          ? procs.slice(0, others.length ? 3 : 4).map(p => `<tr><td class="cut">${esc(p.name)}</td><td class="mut num">${size(p.memory_bytes)}</td><td class="num">${p.cpu == null ? 'Unknown' : p.cpu.toFixed(1) + '%'}</td></tr>`).join('')
           : '<tr><td colspan="3" class="mut">No busy apps reported.</td></tr>';
       return head(title, `Up for ${s.uptime || 'Unknown'}`) +
         `<section><div class="ticks" aria-hidden="true">${ticks}</div><div class="between mut" style="margin-top:14px"><span>Health</span><span><span class="med" style="color:var(--ink)">${health == null ? 'Unknown' : health}</span> of 100</span></div></section>
@@ -154,6 +190,7 @@
           ${meter(driveName, freeParts[0], freeParts[1], driveVisual, 'free of ' + size(c ? c.total : null))}
           ${meter('Network', netVal, netUnit, spark(D.recent.network), netNote)}
         </section>
+        ${driveStrip}
         <table><thead><tr><th>Busiest right now</th><th style="width:18%">Memory</th><th style="width:18%">Processor</th></tr></thead><tbody>${procRows}</tbody></table>`;
     },
     clean() {
@@ -178,7 +215,7 @@
         const detailsHtml = open ? `<span class="small mut" style="display:block;margin:12px 0 4px;line-height:1.65">${details.map(fileLabel).join('<br>') || 'No details listed.'}</span>` : '';
         return `<div class="row ${tone(i)}${open ? ' open' : ''}"><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide details' : toggle}</span>${detailsHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
       }).join('');
-      return head(headline, sub) +
+      return head(headline, sub, `<span class="source">Checks Mole's own list of places.</span>`) +
         `<div class="bands" aria-hidden="true">${bands}</div>
         <section class="glass panel list">${rows}</section>
         <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn(btnLabel, 'clean', 'main', true)}</footer>`;
@@ -187,22 +224,28 @@
       const { k, entries, used, layers, pick } = diskParts();
       const dv = D.drive || {};
       const total = dv.total, free = dv.free;
-      const driveLetter = String(dv.path || 'C:\\').replace(/[:\\]+$/g, '') || 'C';
+      const target = k.target || null;
+      const driveLetter = (target && target.letter) || String(dv.path || 'C:\\').replace(/[:\\]+$/g, '').charAt(0) || 'C';
       const usedDrive = total != null && free != null ? total - free : null;
       const sub = usedDrive == null ? `Space used on drive ${driveLetter} is Unknown` : `${size(usedDrive)} of ${size(total)} used on drive ${driveLetter}`;
       const meta = [];
       if (k.scanStatus) meta.push(k.path);
       if (k.scannedAt) meta.push('Scanned ' + fmtWhen(k.scannedAt));
       if (k.partial) meta.push(k.unscanned != null && k.unscanned > 0 ? `Partial scan: ${size(k.unscanned)} of used space could not be scanned.` : 'Partial scan: some files or folders could not be scanned.');
-      if (!k.scanning && k.cancelled) meta.push('Scan cancelled; showing the last result.');
+      if (!k.scanning && k.cancelled) meta.push(k.hasScan ? 'Scan cancelled; showing the last result.' : 'Scan cancelled.');
       if (!k.scanning && k.error) meta.push('Last scan failed: ' + k.error);
       if (ui.notice) meta.push(ui.notice);
-      let right;
-      if (k.scanning) right = `${elapsed(k.startedAt)}${btn('Cancel', 'cancel')}`;
-      else right = `${k.canBack ? btn('Back', 'back') : ''}${btn('Scan again', 'scan')}`;
-      if (right) right = `<div style="display:flex;align-items:center;gap:12px">${right}</div>`;
+      const drives = k.drives || [];
+      const curDrive = drives.find(d => target && d.letter === target.letter) || drives.find(d => d.current) || null;
+      const driveLabel = target && target.kind === 'folder'
+        ? `Folder · ${target.name}`
+        : `Drive ${driveLetter} · ${(target && target.label) || (curDrive && curDrive.label) || 'Drive'}`;
+      const tools = `<div class="tools"><button class="glass btn drive" data-do="picker" aria-haspopup="listbox" aria-expanded="${ui.pickerOpen}">${esc(driveLabel)}<svg viewBox="0 0 10 6"><path d="M1 1l4 4 4-4"/></svg></button>${k.scanning ? elapsed(k.startedAt) + btn('Cancel', 'cancel') : `${k.canBack ? btn('Back', 'back') : ''}${btn(k.hasScan ? 'Scan again' : 'Scan', 'scan')}`}${ui.pickerOpen ? pickerHtml() : ''}</div>`;
       let detail;
-      if (!pick) {
+      if (!k.hasScan) {
+        const what = target && target.kind === 'folder' ? 'folder' : 'drive';
+        detail = `<div><h2>${esc(k.name || driveLetter)}</h2><span class="mut">${k.scanning ? 'Scanning…' : `Not scanned yet. Choose Scan to size up this ${what}.`}</span></div>`;
+      } else if (!pick) {
         detail = `<div><h2>${esc(k.name || driveLetter)}</h2><span class="mut">${entries.length ? 'Sizes are Unknown for the items in this folder.' : 'Nothing found inside this folder.'}</span></div>`;
       } else {
         const inside = pick.items || [], pct = used > 0 ? Math.round(pick.size / used * 100) : null;
@@ -220,7 +263,8 @@
         }
         detail = `<div><h2>${esc(pick.name)}</h2><span class="mut">${size(pick.size)}, ${pct == null ? 'Unknown' : pct + '% ' + scope}</span></div>${body}`;
       }
-      return head(free == null ? 'Free space Unknown' : size(free) + ' free', sub, right) +
+      return head(free == null ? 'Free space Unknown' : size(free) + ' free', sub, tools) +
+        (k.notice ? `<div class="notice" role="status">${INFO}<span>${esc(k.notice)}</span></div>` : '') +
         (meta.length ? `<p class="small mut" style="margin:-20px 0 0">${esc(meta.join(' · '))}</p>` : '') +
         `<div class="cols"><section class="strata" id="strata" aria-label="What fills the drive"></section>
         <section class="glass panel detail" aria-live="polite">${detail}</section></div>`;
@@ -254,6 +298,41 @@
       return head(H.total == null ? 'Unknown items cleared' : `${H.total.toLocaleString('en-GB')} items cleared`, `${H.count} ${H.count === 1 ? 'cleanup' : 'cleanups'} since ${H.sinceMonth}`) +
         `<section><div class="ticks days" aria-hidden="true">${ticks}</div><div class="months mut" aria-hidden="true">${months}</div></section>
         <section class="glass panel table-panel"><table><thead><tr><th style="width:36%">Date</th><th style="width:32%;text-align:left">What ran</th><th>Skipped</th><th>Items cleared</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+    },
+    settings() {
+      const si = D.settingsInfo;
+      if (!si) return states.loading('Loading settings', 'Reading your saved settings.');
+      const S = si.settings || D.settings, mole = si.mole || {}, prot = si.protected || { items: [], file: '', exists: false };
+      const segBtn = (opts, val) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button aria-pressed="${v === val}" data-set-theme="${v}">${l}</button>`).join('')}</div>`;
+      const tog = (id, on, label, setting) => `<input type="checkbox" class="switch" id="${id}" role="switch" aria-label="${label}" data-setting="${setting}" ${on ? 'checked' : ''}>`;
+      const row = (title, sub, ctl, cls = '') => `<div class="set-row ${cls}"><div><span class="med">${title}</span>${sub ? `<span class="small mut">${sub}</span>` : ''}</div>${ctl}</div>`;
+      const panel = (title, body) => `<section class="glass panel set"><h3>${title}</h3>${body}</section>`;
+      const driveOpts = (si.drives || []).map(d => [d.letter, `${d.letter}:  ${d.label}`]);
+      if (S.defaultDrive && !driveOpts.some(o => o[0] === S.defaultDrive)) driveOpts.push([S.defaultDrive, `${S.defaultDrive}:  (not connected)`]);
+      const lastChecked = si.lastCheck ? `Last checked ${esc(fmtWhenLong(si.lastCheck))}.` : 'Not checked yet.';
+      const noticeTag = D.update && D.update.available ? ` <span class="tag acc">${esc(D.update.available)} ready</span>` : '';
+      const left = [
+        panel('Appearance', row('Theme', 'System follows Windows.', segBtn([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], S.theme)) +
+          row('Glass effect', 'Turn off for plain panels. Uses less power.', tog('glass', S.glass, 'Glass effect', 'glass'))),
+        panel('Start page', row('Open Burrow on', 'The page you see first.', `<select class="select" id="start-page" data-setting="start" aria-label="Start page">${[['status', 'Status'], ['clean', 'Clean'], ['disk', 'Disk'], ['apps', 'Apps'], ['history', 'History']].map(([v, l]) => `<option value="${v}" ${v === S.start ? 'selected' : ''}>${l}</option>`).join('')}</select>`)),
+        panel('Drives', row('Disk opens on', 'Usually the Windows drive.', `<select class="select" id="default-drive" data-setting="defaultDrive" aria-label="Default drive">${driveOpts.map(([v, l]) => `<option value="${esc(v)}" ${v === S.defaultDrive ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`) +
+          `<p class="note" style="margin:0 0 14px">${INFO}<span>USB and network drives are never scanned on their own.</span></p>`),
+        panel('Updates', row('Check for updates daily', lastChecked, tog('daily', S.dailyCheck, 'Check for updates daily', 'dailyCheck')) +
+          `<dl class="kv"><dt>Burrow</dt><dd class="num">${esc(si.burrowVersion || 'Unknown')}</dd><dt>Mole</dt><dd class="num">${esc(mole.version || 'Unknown')}${noticeTag}</dd></dl>` +
+          `<div class="set-row"><p class="note" style="margin:0">${INFO}<span>Burrow only checks. Nothing installs until you click Update.</span></p><button class="pbtn" data-do="settings-check">Check now</button></div>`)
+      ];
+      const right = [
+        panel('Mole', `<dl class="kv" style="padding-top:10px"><dt>Location</dt><dd class="cut path" title="${esc(mole.path || '')}">${esc(mole.path || 'Not found')}</dd><dt>Installed with</dt><dd>${esc(mole.install || 'Unknown')}</dd><dt>How</dt><dd>${esc(mole.found || 'Unknown')}</dd></dl>` +
+          `<div class="set-row"><span class="small mut">Burrow looks for Mole on its own.</span><button class="pbtn" data-do="choose-mole">Choose another location…</button></div>`),
+        panel('Protected places', `<p class="small mut" style="margin:0 0 8px">Mole never cleans these. The list belongs to Mole, so it is shown here read-only.</p><p class="small mut cut path" style="margin:0 0 12px" title="${esc(prot.file || '')}">${esc(prot.file || 'File location unknown')}</p><ul class="well">${(prot.items || []).length ? prot.items.map(p => `<li class="cut">${esc(p)}</li>`).join('') : `<li class="mut" style="list-style:none">${prot.exists ? 'No protected places are listed.' : 'Mole has not created this file yet.'}</li>`}</ul>` +
+          row(`${(prot.items || []).length} places`, prot.exists ? 'Edit the file, then come back.' : 'The file does not exist yet.', `<button class="pbtn" data-do="open-protected" ${prot.exists ? '' : 'disabled'}>Open the list file</button>`)),
+        panel('Data', row("Burrow's logs", 'Useful when something goes wrong.', `<button class="pbtn" data-do="open-logs">Open log folder</button>`) +
+          (ui.resetConfirm ? `<div class="confirm" role="alertdialog" aria-label="Reset settings"><div><span class="med">Reset all settings?</span><span class="small mut" style="display:block;margin-top:3px">Theme, start page and drives go back to default.</span></div><div><button class="pbtn" data-do="reset-cancel">Cancel</button><button class="pbtn danger" data-do="reset">Reset</button></div></div>`
+            : row('Reset settings', 'Back to how Burrow first started. Logs are kept.', `<button class="pbtn" data-do="reset-ask">Reset settings…</button>`))),
+        panel('About', `<div class="about"><span class="mark" aria-hidden="true"></span><div><span class="med big">Burrow</span> <span class="mut num">${esc(si.burrowVersion || 'Unknown')}</span><span class="small mut" style="display:block;margin-top:2px">A calm window for Mole on Windows.</span></div></div>`)
+      ];
+      const msg = ui.settingsError ? `<p class="small mut" role="status">${esc(ui.settingsError)}</p>` : (ui.settingsMessage ? `<p class="small mut" role="status">${esc(ui.settingsMessage)}</p>` : '');
+      return head('Settings', 'Changes are saved as you make them.') + msg + `<div class="sets"><div>${left.join('')}</div><div>${right.join('')}</div></div>`;
     }
   };
 
@@ -286,6 +365,7 @@
     if (forced === 'empty') return states.empty();
     const sec = ui.section, L = D.load[sec];
     if (D.disabled[sec] && !forced) return states.disabled(D.disabled[sec]);
+    if (sec === 'settings') return screens.settings();
     if (sec === 'disk') return diskScreen();
     if (L.state === 'missing') return states.missing();
     if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
@@ -309,15 +389,13 @@
     if (L.state !== 'ready') return loadingFor('disk');
     const k = D.disk;
     if (k.missing) return states.missing();
-    if (k.scanning && (k.kind === 'drill' || !k.hasScan)) {
-      const title = k.kind === 'drill' && k.targetName ? `Scanning ${k.targetName}` : 'Scanning drive C';
-      return states.loading(title, 'This can take a few minutes.', true, k.startedAt);
+    if (k.scanning && k.kind === 'drill' && k.hasScan === false) {
+      const title = k.targetName ? `Scanning ${k.targetName}` : 'Scanning folder';
+      return `<div class="state"><h2>${esc(title)}</h2><span class="mut">This can take a few minutes.</span>${elapsed(k.startedAt)}${btn('Cancel', 'cancel', '', false, 'cancel-scan')}</div>`;
     }
-    if (!k.hasScan) {
-      if (k.error) return states.error(k.error);
-      if (k.cancelled) return states.cancelled();
-      return states.loading('Scanning drive C', 'This can take a few minutes.', true, k.startedAt);
-    }
+    if (!k.hasScan && k.error) return states.error(k.error);
+    // No result yet (cancelled, or a drive/folder picked from the list): show
+    // the Disk screen with the drive button and Scan button, never auto-scan.
     return screens.disk();
   }
 
@@ -354,6 +432,11 @@
     document.body.dataset.section = ui.section;
     const i = SECTIONS.findIndex(s => s.toLowerCase() === ui.section);
     if (i >= 0) $('.bubble').style.setProperty('--i', i);
+    const gear = $('.gear');
+    if (gear) {
+      if (ui.section === 'settings') { gear.setAttribute('aria-current', 'page'); gear.classList.add('glass'); }
+      else { gear.removeAttribute('aria-current'); gear.classList.remove('glass'); }
+    }
     document.querySelectorAll('.menu button').forEach((b, n) => n === i ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
     mainEl.innerHTML = `<div class="screen ${animate ? 'enter' : ''}">${pickScreen()}</div>`;
     if (ui.section === 'disk') renderStrata();
@@ -366,9 +449,13 @@
       try {
         const m = document.querySelector('main'), al = document.getElementById('applist'), se = document.getElementById('search');
         jsLog('screen', ui.section + ' ' + JSON.stringify({
-          state: D.load[ui.section].state, busy: D.disk.scanning, kind: D.disk.kind,
+          state: (D.load[ui.section] || {}).state, busy: D.disk.scanning, kind: D.disk.kind,
           appsScan: D.appsScan,
+          diskTarget: D.disk.target, diskDrives: D.disk.drives,
+          settings: D.settingsInfo ? D.settingsInfo.settings : D.settings,
+          theme: document.body.dataset.theme, noglass: document.body.classList.contains('noglass'),
           buttons: [...document.querySelectorAll('main button[data-do]')].map(b => { const r = b.getBoundingClientRect(); return `${b.dataset.do}:${b.disabled ? 'off' : 'on'}:${b.textContent}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}`; }),
+          controls: [...document.querySelectorAll('main [data-set-theme], main [data-setting], main [data-drive]')].map(el => { const r = el.getBoundingClientRect(); const k = el.dataset.setTheme || el.dataset.setting || el.dataset.drive || ''; return `${el.tagName.toLowerCase()}:${k}:${el.getAttribute('aria-pressed') || el.value || el.getAttribute('aria-selected') || ''}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}`; }),
           layers: [...document.querySelectorAll('.strata button')].map(b => { const r = b.getBoundingClientRect(); return `${b.textContent}|${b.dataset.id || ''}|${b.dataset.dir || ''}|${b.getAttribute('aria-pressed')}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}|${Math.round(r.height)}`; }),
           active: document.activeElement && (document.activeElement.id || document.activeElement.tagName),
           search: se ? se.value : null,
@@ -388,6 +475,7 @@
     if (p.error) { D.load.status = { state: 'error', error: p.error }; return; }
     if (p.status) {
       D.status = p.status; D.recent = p.recent || D.recent;
+      if (p.drives) D.drives = p.drives;
       D.load.status = { state: 'ready', error: '' };
     }
   }
@@ -401,7 +489,9 @@
       error: sc.error || '', cancelled: !!sc.cancelled, missing: !!sc.missing,
       hasScan: !!v.hasScan, scannedAt: v.scannedAt || 0, path: v.path || 'C:\\', name: v.name || '',
       scanStatus: v.scanStatus || '', partial: !!v.partial, unscanned: v.unscanned ?? null,
-      totalSize: v.totalSize ?? null, entries: v.entries || [], breadcrumb: v.breadcrumb || [], canBack: !!v.canBack
+      totalSize: v.totalSize ?? null, entries: v.entries || [], breadcrumb: v.breadcrumb || [], canBack: !!v.canBack,
+      drives: p.drives || D.disk.drives || [], target: p.target || D.disk.target || null,
+      notice: p.notice || '', canAutoScan: !!p.canAutoScan
     };
     D.analyze = p.analyze || {};
     D.biggestFiles = p.biggestFiles || {};
@@ -589,13 +679,35 @@
       applyDisk(p);
       D.load.disk = { state: 'ready', error: '' };
       if (D.disk.missing) { draw(); return; }
-      if (!D.disk.hasScan && !D.disk.scanning && !D.disk.error && !D.disk.cancelled) { await startScan(); return; }
       if (ui.section === 'disk') draw();
+      if (D.disk.canAutoScan && !D.disk.hasScan && !D.disk.scanning && !D.disk.error && !D.disk.cancelled) { await startScan(); return; }
       if (D.disk.scanning) pollDiskUntilDone();
     } catch (e) {
       D.load.disk = { state: 'error', error: errText(e) };
       if (ui.section === 'disk') draw();
     }
+  }
+
+  async function selectDrive(letter) {
+    ui.notice = ''; ui.pickerOpen = false;
+    try {
+      const p = await call('SelectDrive', letter); // Go validates the letter against its own drive list
+      applyDisk(p); ui.folder = null;
+      if (ui.section === 'disk') draw();
+    } catch (e) {
+      ui.notice = errText(e);
+      try { const p = await call('GetDisk'); applyDisk(p); } catch (e2) {}
+      if (ui.section === 'disk') draw();
+    }
+  }
+
+  async function chooseFolder() {
+    ui.notice = '';
+    try {
+      const p = await call('ChooseFolder'); // Go opens the folder dialog and re-validates the path
+      applyDisk(p); ui.folder = null; ui.pickerOpen = false;
+      if (ui.section === 'disk') draw();
+    } catch (e) { ui.notice = errText(e); if (ui.section === 'disk') draw(); }
   }
 
   async function openFolder() {
@@ -608,8 +720,9 @@
   }
 
   function go(section) {
-    if (!SECTIONS.some(s => s.toLowerCase() === section)) return;
-    ui.section = section; ui.notice = ''; ui.appError = '';
+    if (!ALL_SECTIONS.includes(section)) return;
+    ui.section = section; ui.notice = ''; ui.appError = ''; ui.pickerOpen = false;
+    if (section === 'settings') { ui.resetConfirm = false; ui.settingsError = ''; draw(true); loadSettings(); return; }
     if (D.disabled[section]) { draw(true); return; }
     if (section === 'status') { draw(true); nudgeStatus(); return; }
     if (section === 'clean' && D.load.clean.state === 'idle') { loadClean(); return; }
@@ -702,34 +815,145 @@
     tick();
   }
 
+  // ----- Settings -----
+  const glassQuery = matchMedia('(prefers-color-scheme: dark)');
+  function applySettingsLook() {
+    const s = D.settings || {};
+    const pref = q.get('theme');
+    document.body.dataset.theme = pref || (s.theme === 'dark' ? 'dark' : s.theme === 'light' ? 'light' : (glassQuery.matches ? 'dark' : 'light'));
+    document.body.classList.toggle('noglass', q.get('glass') === 'off' || s.glass === false);
+  }
+  glassQuery.addEventListener('change', applySettingsLook);
+
+  async function loadSettings() {
+    try {
+      const si = await call('GetSettings');
+      jsLog('settingsLoaded', JSON.stringify(si ? Object.keys(si) : null));
+      D.settingsInfo = si;
+      if (si && si.settings) D.settings = si.settings;
+      applySettingsLook();
+      if (ui.section === 'settings') draw(false);
+    } catch (e) {
+      jsLog('settingsError', errText(e));
+      ui.settingsError = errText(e);
+      if (ui.section === 'settings') draw(false);
+    }
+  }
+
+  async function saveSettings(patch) {
+    D.settings = Object.assign({}, D.settings, patch);
+    applySettingsLook();
+    ui.settingsError = '';
+    try {
+      const si = await call('SaveSettings', D.settings);
+      D.settingsInfo = si;
+      if (si && si.settings) D.settings = si.settings;
+      applySettingsLook();
+    } catch (e) { ui.settingsError = errText(e); }
+    if (ui.section === 'settings') draw(false);
+  }
+
+  async function chooseMole() {
+    ui.settingsError = ''; ui.settingsMessage = '';
+    try {
+      const si = await call('ChooseMoleLocation');
+      D.settingsInfo = si;
+      if (si && si.settings) D.settings = si.settings;
+      ui.settingsMessage = 'Mole location saved.';
+    } catch (e) { ui.settingsError = errText(e); }
+    if (ui.section === 'settings') draw(false);
+  }
+
+  async function openProtectedFile() {
+    ui.settingsError = ''; ui.settingsMessage = '';
+    try { await call('OpenProtectedFile'); }
+    catch (e) { ui.settingsError = errText(e); }
+    if (ui.section === 'settings') draw(false);
+  }
+
+  async function openLogFolder() {
+    ui.settingsError = ''; ui.settingsMessage = '';
+    try { await call('OpenLogFolder'); }
+    catch (e) { ui.settingsError = errText(e); }
+    if (ui.section === 'settings') draw(false);
+  }
+
+  async function resetSettings() {
+    ui.settingsError = ''; ui.settingsMessage = '';
+    try {
+      const si = await call('ResetSettings');
+      D.settingsInfo = si;
+      if (si && si.settings) D.settings = si.settings;
+      ui.resetConfirm = false;
+      applySettingsLook();
+    } catch (e) { ui.settingsError = errText(e); }
+    if (ui.section === 'settings') draw(false);
+  }
+
+  async function settingsCheckNow() {
+    ui.settingsError = ''; ui.settingsMessage = '';
+    await checkUpdate(true);
+    try {
+      const si = await call('GetSettings');
+      D.settingsInfo = si;
+      if (si && si.settings) D.settings = si.settings;
+    } catch (e) { /* sidebar already shows any check message */ }
+    if (ui.section === 'settings') draw(false);
+  }
+
   // ----- Events -----
   document.addEventListener('click', e => {
     const openEl = e.target.closest('[data-clean-open]');
     if (openEl) { const i = +openEl.dataset.cleanOpen; ui.cleanOpen.has(i) ? ui.cleanOpen.delete(i) : ui.cleanOpen.add(i); draw(); return; }
-    const b = e.target.closest('button'); if (!b) return;
-    const d = b.dataset;
-    if (d.go) go(d.go);
-    else if (d.folder !== undefined) {
-      if (d.id && d.dir === '1') drill(d.id); // folders can be drilled; files and groups only select
-      else { ui.folder = d.folder; draw(); }
+    const setBtn = e.target.closest('[data-set-theme]');
+    if (setBtn) { saveSettings({ theme: setBtn.dataset.setTheme }); return; }
+    const b = e.target.closest('button');
+    if (b) {
+      const d = b.dataset;
+      if (d.go) go(d.go);
+      else if (d.folder !== undefined) {
+        if (d.id && d.dir === '1') drill(d.id); // folders can be drilled; files and groups only select
+        else { ui.folder = d.folder; draw(); }
+      }
+      else if (d.app) { ui.app = d.app; ui.appError = ''; draw(); }
+      else if (d.do === 'update') { if (D.update && D.update.available) { $('dialog').showModal(); Glass.attach(document.body); } }
+      else if (d.do === 'close') $('dialog').close();
+      else if (d.do === 'check-update') checkUpdate(true);
+      else if (d.do === 'run-update') runUpdate();
+      else if (d.do === 'scan') startScan();
+      else if (d.do === 'cancel') cancelScan();
+      else if (d.do === 'cancel-apps') cancelApps();
+      else if (d.do === 'back') diskBack();
+      else if (d.do === 'open') openFolder();
+      else if (d.do === 'retry') retrySection();
+      else if (d.do === 'picker') { ui.pickerOpen = !ui.pickerOpen; draw(); }
+      else if (d.do === 'choose-folder') chooseFolder();
+      else if (d.do === 'choose-mole') chooseMole();
+      else if (d.do === 'open-protected') openProtectedFile();
+      else if (d.do === 'open-logs') openLogFolder();
+      else if (d.do === 'reset-ask') { ui.resetConfirm = true; draw(); }
+      else if (d.do === 'reset-cancel') { ui.resetConfirm = false; draw(); }
+      else if (d.do === 'reset') resetSettings();
+      else if (d.do === 'settings-check') settingsCheckNow();
+      // clean and uninstall are not wired: version 1 never deletes.
+      return;
     }
-    else if (d.app) { ui.app = d.app; ui.appError = ''; draw(); }
-    else if (d.do === 'update') { if (D.update && D.update.available) { $('dialog').showModal(); Glass.attach(document.body); } }
-    else if (d.do === 'close') $('dialog').close();
-    else if (d.do === 'check-update') checkUpdate(true);
-    else if (d.do === 'run-update') runUpdate();
-    else if (d.do === 'scan') startScan();
-    else if (d.do === 'cancel') cancelScan();
-    else if (d.do === 'cancel-apps') cancelApps();
-    else if (d.do === 'back') diskBack();
-    else if (d.do === 'open') openFolder();
-    else if (d.do === 'retry') retrySection();
-    // clean, uninstall and run-update are not wired: version 1 never deletes.
+    const drv = e.target.closest('[data-drive]');
+    if (drv && ui.section === 'disk') selectDrive(drv.dataset.drive);
   });
   document.addEventListener('keydown', e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-clean-open]')) { e.preventDefault(); e.target.click(); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-drive]')) { e.preventDefault(); selectDrive(e.target.dataset.drive); }
   });
-  document.addEventListener('change', e => { const i = e.target.dataset.clean; if (i !== undefined) { ui.off.has(+i) ? ui.off.delete(+i) : ui.off.add(+i); draw(); } });
+  document.addEventListener('change', e => {
+    const i = e.target.dataset.clean;
+    if (i !== undefined) { ui.off.has(+i) ? ui.off.delete(+i) : ui.off.add(+i); draw(); return; }
+    const setting = e.target.dataset.setting;
+    if (setting === 'glass') saveSettings({ glass: e.target.checked });
+    else if (setting === 'dailyCheck') saveSettings({ dailyCheck: e.target.checked });
+    else if (setting === 'start') saveSettings({ start: e.target.value });
+    else if (setting === 'defaultDrive') saveSettings({ defaultDrive: e.target.value });
+  });
   document.addEventListener('input', e => {
     if (e.target.id === 'search') {
       ui.search = e.target.value; ui.appListScroll = 0;
@@ -760,10 +984,15 @@
       el.textContent = `Elapsed ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
       if (D.debug && el._last !== s) { el._last = s; jsLog('elapsed', `${ui.section} ${el.textContent}`); }
     });
+    document.querySelectorAll('[data-elapsed-short]').forEach(el => {
+      const start = +el.dataset.elapsedShort;
+      if (!start) { el.textContent = '0:00'; return; }
+      const s = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    });
   }, 250);
 
-  const dark = matchMedia('(prefers-color-scheme: dark)'), theme = () => document.body.dataset.theme = q.get('theme') || (dark.matches ? 'dark' : 'light');
-  dark.addEventListener('change', theme); theme();
+  applySettingsLook();
   $('.menu').insertAdjacentHTML('beforeend', SECTIONS.map(s => `<button data-go="${s.toLowerCase()}">${s}</button>`).join(''));
 
   async function boot() {
@@ -777,9 +1006,14 @@
       D.actions = init.actions || D.actions;
       D.update = init.update ?? null;
       D.disabled = init.disabled || {};
+      if (init.settings) D.settings = init.settings;
       if (init.burrowVersion) { const bv = $('#burrow-version'); if (bv) bv.textContent = 'v' + init.burrowVersion; }
       D.debug = !!init.debug;
       if (init.drive) D.drive = init.drive;
+      applySettingsLook();
+      if (!q.get('section') && D.settings.start && ALL_SECTIONS.includes(D.settings.start) && D.settings.start !== 'settings') {
+        ui.section = D.settings.start;
+      }
     } catch (e) { /* the screens show their own errors when they load */ }
     applyUpdate();
     if (ui.section === 'status') { draw(); statusTick(); }

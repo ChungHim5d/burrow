@@ -1,0 +1,283 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"Burrow/internal/appview"
+	"Burrow/internal/mole"
+	"Burrow/internal/settings"
+	"Burrow/internal/update"
+)
+
+// MoleInfo is where Burrow found Mole and what it is.
+type MoleInfo struct {
+	Path    string `json:"path"`
+	Install string `json:"install"` // Scoop | WinGet | Git | Other
+	Found   string `json:"found"`   // Found on its own | Chosen in Settings
+	Version string `json:"version"`
+	OK      bool   `json:"ok"`
+}
+
+// ProtectedInfo is Mole's own protected list file, shown read-only.
+type ProtectedInfo struct {
+	File   string   `json:"file"`
+	Items  []string `json:"items"`
+	Exists bool     `json:"exists"`
+}
+
+// SettingsState is everything the Settings screen draws.
+type SettingsState struct {
+	Settings      settings.Settings   `json:"settings"`
+	Drives        []appview.DriveInfo `json:"drives"`
+	BurrowVersion string              `json:"burrowVersion"`
+	Mole          MoleInfo            `json:"mole"`
+	Protected     ProtectedInfo       `json:"protected"`
+	LogDir        string              `json:"logDir"`
+	LastCheck     int64               `json:"lastCheck"` // ms since epoch, 0 never
+	WindowsDrive  string              `json:"windowsDrive"`
+}
+
+// defaultProtectedPath is Mole 1.48.0's Config.WhitelistFile from its source
+// (lib/core/base.ps1): %USERPROFILE%\.config\mole\whitelist.txt.
+func defaultProtectedPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "mole", "whitelist.txt")
+}
+
+func readProtected(path string) ProtectedInfo {
+	info := ProtectedInfo{File: path, Items: []string{}}
+	if strings.TrimSpace(path) == "" {
+		return info
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return info
+	}
+	info.Exists = true
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return info
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		info.Items = append(info.Items, line)
+	}
+	return info
+}
+
+func kindLabel(k update.Kind) string {
+	switch k {
+	case update.KindScoop:
+		return "Scoop"
+	case update.KindWinGet:
+		return "WinGet"
+	case update.KindGit:
+		return "Git"
+	}
+	return "Other"
+}
+
+func (a *App) ensureSettingsLoaded() settings.Settings {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	if !a.settingsLoaded {
+		a.settingsLoaded = true
+		a.appSettings = settings.Load(a.settingsPath, a.windowsDrive)
+		if a.appSettings.MolePath != "" {
+			a.client.SetMoPath(a.appSettings.MolePath)
+		}
+	}
+	return a.appSettings
+}
+
+func (a *App) moleInfo(ctx context.Context) MoleInfo {
+	info := MoleInfo{Version: "Unknown"}
+	path, err := a.client.Path()
+	if err != nil || path == "" {
+		info.Found = "Not found"
+		info.Install = "Other"
+		return info
+	}
+	info.Path = path
+	raw := ""
+	vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ver, verr := a.moVersionFn(vctx)
+	cancel()
+	if verr == nil {
+		raw = ver.Raw
+		if v, ok := update.ParseInstalled(raw); ok {
+			info.Version = v.String()
+			info.OK = true
+		}
+	}
+	isDir := func(p string) bool {
+		st, statErr := os.Stat(p)
+		return statErr == nil && st.IsDir()
+	}
+	info.Install = kindLabel(update.DetectKind(path, raw, isDir))
+	if a.ensureSettingsLoaded().MolePath != "" {
+		info.Found = "Chosen in Settings"
+	} else {
+		info.Found = "Found on its own"
+	}
+	return info
+}
+
+// GetSettings returns the saved settings, drives, Mole details, Mole's
+// protected list and Burrow's log folder. It only reads and runs `mo --version`.
+func (a *App) GetSettings() SettingsState {
+	current := a.ensureSettingsLoaded()
+	drives, err := a.drivesFn()
+	if err != nil || drives == nil {
+		drives = []appview.DriveInfo{}
+	}
+	var lastCheck int64
+	if a.updateChecker != nil {
+		if t := a.updateChecker.LastChecked(); !t.IsZero() {
+			lastCheck = t.UnixMilli()
+		}
+	}
+	ctx, cancel := context.WithTimeout(a.rootCtx, 20*time.Second)
+	defer cancel()
+	return SettingsState{
+		Settings:      current,
+		Drives:        drives,
+		BurrowVersion: BurrowVersion,
+		Mole:          a.moleInfo(ctx),
+		Protected:     readProtected(a.protectedPath),
+		LogDir:        a.logsDir,
+		LastCheck:     lastCheck,
+		WindowsDrive:  a.windowsDrive,
+	}
+}
+
+// SaveSettings validates and atomically saves settings from the Settings
+// screen. Invalid fields keep their previous values; MolePath can only be
+// changed through ChooseMoleLocation (which validates mo.exe).
+func (a *App) SaveSettings(in settings.Settings) (SettingsState, error) {
+	a.ensureSettingsLoaded()
+	a.settingsMu.Lock()
+	out := settings.Validate(in, a.appSettings, a.windowsDrive)
+	a.appSettings = out
+	a.settingsLoaded = true
+	path := a.settingsPath
+	a.settingsMu.Unlock()
+	err := settings.Save(path, out)
+	a.disk.SetDefaultDrive(out.DefaultDrive)
+	if err != nil {
+		return a.GetSettings(), err
+	}
+	return a.GetSettings(), nil
+}
+
+// ResetSettings saves the defaults and removes %LOCALAPPDATA%\Burrow\icons
+// when it exists. Logs are kept.
+func (a *App) ResetSettings() (SettingsState, error) {
+	a.ensureSettingsLoaded()
+	a.settingsMu.Lock()
+	path, icons, win := a.settingsPath, a.iconsDir, a.windowsDrive
+	a.settingsMu.Unlock()
+	def, err := settings.Reset(path, win, icons)
+	a.settingsMu.Lock()
+	a.appSettings = def
+	a.settingsLoaded = true
+	a.settingsMu.Unlock()
+	a.client.SetMoPath("")
+	a.disk.SetDefaultDrive(def.DefaultDrive)
+	if err != nil {
+		return a.GetSettings(), err
+	}
+	return a.GetSettings(), nil
+}
+
+func defaultValidateMole(ctx context.Context, path string) error {
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return errors.New("that file could not be found")
+	}
+	c := &mole.Client{Timeout: 15 * time.Second}
+	c.SetMoPath(path)
+	info, err := c.Version(ctx)
+	if err != nil {
+		return err
+	}
+	if !info.Version.OK {
+		return errors.New("it did not report a Mole version")
+	}
+	return nil
+}
+
+// ChooseMoleLocation asks for a mo.exe with the native file dialog, checks it
+// by running only `mo --version`, and saves it when valid.
+func (a *App) ChooseMoleLocation() (SettingsState, error) {
+	path, err := a.chooseFileFn(a.rootCtx)
+	if err != nil {
+		return a.GetSettings(), err
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return a.GetSettings(), nil
+	}
+	path = filepath.Clean(path)
+	vctx, cancel := context.WithTimeout(a.rootCtx, 20*time.Second)
+	err = a.validateMoleFn(vctx, path)
+	cancel()
+	if err != nil {
+		return a.GetSettings(), fmt.Errorf("That file did not answer as Mole: %v", err)
+	}
+	cur := a.ensureSettingsLoaded()
+	cur.MolePath = path
+	a.settingsMu.Lock()
+	savePath := a.settingsPath
+	err = settings.Save(savePath, cur)
+	if err != nil {
+		a.settingsMu.Unlock()
+		return a.GetSettings(), err
+	}
+	a.appSettings = cur
+	a.settingsLoaded = true
+	a.settingsMu.Unlock()
+	a.client.SetMoPath(path)
+	// The status watch restarts with the new mo.exe path.
+	a.client.KillAll()
+	return a.GetSettings(), nil
+}
+
+// OpenProtectedFile opens Mole's whitelist.txt with explorer.exe. The path is
+// fixed in Go; the frontend sends no path, only the action.
+func (a *App) OpenProtectedFile() error {
+	path := strings.TrimSpace(a.protectedPath)
+	if path == "" {
+		return errors.New("Mole's protected list file location is unknown.")
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return errors.New("Mole has not created its protected list file yet.")
+	}
+	return a.openPathFn(path)
+}
+
+// OpenLogFolder creates %APPDATA%\Burrow\logs if needed and opens it.
+func (a *App) OpenLogFolder() error {
+	dir := strings.TrimSpace(a.logsDir)
+	if dir == "" {
+		return errors.New("The log folder location is unknown.")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return a.openPathFn(dir)
+}

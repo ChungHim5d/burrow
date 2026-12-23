@@ -80,6 +80,7 @@ func newUpdateHarness(t *testing.T) *updateHarness {
 	}
 	a := NewApp()
 	t.Cleanup(a.stopAll)
+	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	h.app = a
 	a.updateChecker = &update.Checker{
 		Now: func() time.Time { return time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC) },

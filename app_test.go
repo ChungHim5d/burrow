@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ func TestInitKeepsDestructiveActionsOffAndUpdateEmpty(t *testing.T) {
 	a := NewApp()
 	defer a.stopAll()
 	a.updateChecker = &update.Checker{} // no state file, no network
+	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	p := a.Init()
 	if p.Actions.Clean || p.Actions.Uninstall {
 		t.Fatalf("actions must stay false: %+v", p.Actions)

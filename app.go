@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"Burrow/internal/appview"
 	"Burrow/internal/mole"
+	"Burrow/internal/settings"
 	"Burrow/internal/update"
 )
 
@@ -36,6 +38,7 @@ type InitPayload struct {
 	Update        *update.Notice    `json:"update"` // cached notice from the last real check, or null
 	Disabled      map[string]string `json:"disabled"`
 	BurrowVersion string            `json:"burrowVersion"`
+	Settings      settings.Settings `json:"settings"`
 	Drive         appview.DriveView `json:"drive"`
 	Debug         bool              `json:"debug"` // true when BURROW_LOG_FILE is set
 }
@@ -62,7 +65,22 @@ type App struct {
 	ctx    context.Context
 	client *mole.Client
 	status *appview.StatusState
-	disk   *appview.DiskSession
+	disk   *appview.DiskHub
+
+	// Settings and drive providers (injectable in tests).
+	windowsDrive   string
+	drivesFn       func() ([]appview.DriveInfo, error)
+	settingsPath   string
+	iconsDir       string
+	logsDir        string
+	protectedPath  string
+	settingsMu     sync.Mutex
+	settingsLoaded bool
+	appSettings    settings.Settings
+	chooseFolderFn func(context.Context) (string, error)
+	chooseFileFn   func(context.Context) (string, error)
+	openPathFn     func(string) error
+	validateMoleFn func(context.Context, string) error
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
@@ -105,15 +123,39 @@ type App struct {
 func NewApp() *App {
 	client := &mole.Client{}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+	windows := appview.WindowsDriveLetter()
 	a := &App{
-		client:        client,
-		status:        appview.NewStatusState(),
-		rootCtx:       rootCtx,
-		rootCancel:    rootCancel,
-		openFolder:    launchExplorer,
-		updateChecker: &update.Checker{StatePath: update.DefaultStatePath()},
-		updateRunner:  update.ExecRunner{},
-		disabled:      map[string]string{},
+		client:         client,
+		status:         appview.NewStatusState(),
+		rootCtx:        rootCtx,
+		rootCancel:     rootCancel,
+		openFolder:     launchExplorer,
+		windowsDrive:   windows,
+		drivesFn:       appview.ListDrives,
+		settingsPath:   settings.DefaultPath(),
+		iconsDir:       settings.IconsDir(),
+		logsDir:        settings.LogDir(),
+		protectedPath:  defaultProtectedPath(),
+		openPathFn:     launchExplorer,
+		validateMoleFn: defaultValidateMole,
+		updateChecker:  &update.Checker{StatePath: update.DefaultStatePath()},
+		updateRunner:   update.ExecRunner{},
+		disabled:       map[string]string{},
+	}
+	a.chooseFolderFn = func(ctx context.Context) (string, error) {
+		if a.ctx == nil {
+			return "", errors.New("The window is not ready yet.")
+		}
+		return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{Title: "Choose a folder"})
+	}
+	a.chooseFileFn = func(ctx context.Context) (string, error) {
+		if a.ctx == nil {
+			return "", errors.New("The window is not ready yet.")
+		}
+		return wailsruntime.OpenFileDialog(a.ctx, wailsruntime.OpenDialogOptions{
+			Title:   "Choose Mole's mo.exe",
+			Filters: []wailsruntime.FileFilter{{DisplayName: "Mole executable (mo.exe)", Pattern: "mo.exe;*.exe"}},
+		})
 	}
 	a.moPathFn = func() (string, error) { return client.Path() }
 	a.moVersionFn = client.Version
@@ -124,13 +166,15 @@ func NewApp() *App {
 			return client.UninstallList(ctx)
 		},
 	)
-	a.disk = appview.NewDiskSession(driveRoot,
+	a.disk = appview.NewDiskHub(
 		func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
 			return client.Analyze(ctx, path)
 		},
-		func() (int64, int64, error) {
-			return appview.WindowsDriveSpace(driveRoot)
+		func() ([]appview.DriveInfo, error) {
+			return a.drivesFn()
 		},
+		windows,
+		filepath.Join(settings.DataDir(), "disk-cache.json"),
 	)
 	return a
 }
@@ -139,6 +183,8 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	s := a.ensureSettingsLoaded()
+	a.disk.SetDefaultDrive(s.DefaultDrive)
 	a.startWatch()
 }
 
@@ -172,12 +218,15 @@ func (a *App) stopAll() {
 // update notice from the last real check, any disabled screens, Burrow's own
 // version and Windows' drive space.
 func (a *App) Init() InitPayload {
+	s := a.ensureSettingsLoaded()
+	a.disk.SetDefaultDrive(s.DefaultDrive)
 	return InitPayload{
 		Now:           time.Now().Format("2006-01-02"),
 		Actions:       Actions{Clean: false, Uninstall: false},
 		Update:        a.cachedNotice(),
 		Disabled:      a.disabledScreens(),
 		BurrowVersion: BurrowVersion,
+		Settings:      s,
 		Drive:         a.driveView(),
 		Debug:         os.Getenv("BURROW_LOG_FILE") != "",
 	}
@@ -206,8 +255,12 @@ func (a *App) LogFrontend(line string) error {
 }
 
 func (a *App) driveView() appview.DriveView {
-	dv := appview.DriveView{Path: driveRoot}
-	total, free, err := appview.WindowsDriveSpace(driveRoot)
+	root := appview.DriveRoot(a.windowsDrive)
+	if root == "" {
+		root = driveRoot
+	}
+	dv := appview.DriveView{Path: root}
+	total, free, err := appview.WindowsDriveSpace(root)
 	if err != nil {
 		dv.Error = err.Error()
 		return dv
@@ -223,10 +276,20 @@ func (a *App) driveView() appview.DriveView {
 	return dv
 }
 
-// GetStatus returns the latest live status sample and short graphs.
+// GetStatus returns the latest live status sample, short graphs and the drive
+// list for the "Other drives" strip.
 func (a *App) GetStatus() appview.StatusPayload {
 	a.startWatch()
-	return a.status.Payload()
+	p := a.status.Payload()
+	if a.drivesFn != nil {
+		if ds, err := a.drivesFn(); err == nil {
+			p.Drives = ds
+		}
+	}
+	if p.Drives == nil {
+		p.Drives = []appview.DriveInfo{}
+	}
+	return p
 }
 
 func (a *App) startWatch() {

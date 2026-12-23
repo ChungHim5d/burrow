@@ -85,6 +85,30 @@ type DiskFolderView struct {
 	CanBack    bool               `json:"canBack"`
 }
 
+// DriveCardView is one drive shown in the Disk picker and the Status strip.
+type DriveCardView struct {
+	Letter    string `json:"letter"`
+	Label     string `json:"label"`
+	Type      string `json:"type"` // windows | fixed | usb | network
+	Total     *int64 `json:"total"`
+	Free      *int64 `json:"free"`
+	ScannedAt int64  `json:"scannedAt"` // ms since epoch, 0 when never scanned
+	Scanning  bool   `json:"scanning"`
+	Current   bool   `json:"current"`
+	Default   bool   `json:"default"`
+}
+
+// DiskTargetView says what the Disk screen is looking at: a drive from the
+// drive list or a folder chosen through Burrow's folder dialog.
+type DiskTargetView struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"` // drive | folder
+	Letter string `json:"letter"`
+	Label  string `json:"label"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+}
+
 // DiskPayload is everything the Disk screen needs in one response.
 // BiggestFiles maps a folder entry id in the current view to up to five of the
 // large_files from that view that are inside that folder (resolved here so the
@@ -95,6 +119,10 @@ type DiskPayload struct {
 	View         DiskFolderView             `json:"view"`
 	Analyze      map[string]AnalyzeView     `json:"analyze"`
 	BiggestFiles map[string][]LargeFileView `json:"biggestFiles"`
+	Drives       []DriveCardView            `json:"drives"`
+	Target       DiskTargetView             `json:"target"`
+	Notice       string                     `json:"notice"`
+	CanAutoScan  bool                       `json:"canAutoScan"`
 }
 
 type diskNode struct {
@@ -138,6 +166,16 @@ type DiskSession struct {
 	errMsg     string
 	cancelled  bool
 	missing    bool
+
+	// now is the clock; nil means time.Now (tests set it through DiskHub).
+	now func() time.Time
+}
+
+func (s *DiskSession) nowTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // NewDiskSession creates a session rooted at rootPath (for example `C:\`).
@@ -170,6 +208,13 @@ func RootLabel(path string) string {
 		return path
 	}
 	return p
+}
+
+// rootInfo reports the root result's scan time and whether a scan is running.
+func (s *DiskSession) rootInfo() (scannedAt int64, scanning bool, hasScan bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.root.scannedAt, s.scanning, s.root.view != nil
 }
 
 // Close cancels any running scan and stops the session.
@@ -253,7 +298,7 @@ func (s *DiskSession) startLocked(target *diskNode, kind string) {
 	s.kind = kind
 	s.target = target
 	s.targetName = target.name
-	s.startedAt = time.Now()
+	s.startedAt = s.nowTime()
 	s.cancel = cancel
 	s.done = done
 	s.errMsg = ""
@@ -286,7 +331,7 @@ func (s *DiskSession) runScan(ctx context.Context, cancel context.CancelFunc, ta
 		close(done)
 		return
 	}
-	s.attachLocked(target, res, time.Now().UnixMilli())
+	s.attachLocked(target, res, s.nowTime().UnixMilli())
 	s.current = target
 	s.scanning = false
 	s.mu.Unlock()
