@@ -13,9 +13,15 @@ import (
 
 	"Burrow/internal/appview"
 	"Burrow/internal/mole"
+	"Burrow/internal/update"
 )
 
 const driveRoot = `C:\`
+
+// BurrowVersion is Burrow's own version, shown small in the sidebar. It must
+// match info.productVersion in wails.json (enforced by a test) so the
+// installer, exe and interface report the same number.
+const BurrowVersion = "0.1.0"
 
 // Actions keeps both destructive actions off in version 1.
 type Actions struct {
@@ -25,11 +31,13 @@ type Actions struct {
 
 // InitPayload is sent once at launch.
 type InitPayload struct {
-	Now     string            `json:"now"`
-	Actions Actions           `json:"actions"`
-	Update  any               `json:"update"` // null until the update step is built
-	Drive   appview.DriveView `json:"drive"`
-	Debug   bool              `json:"debug"` // true when BURROW_LOG_FILE is set
+	Now           string            `json:"now"`
+	Actions       Actions           `json:"actions"`
+	Update        *update.Notice    `json:"update"` // cached notice from the last real check, or null
+	Disabled      map[string]string `json:"disabled"`
+	BurrowVersion string            `json:"burrowVersion"`
+	Drive         appview.DriveView `json:"drive"`
+	Debug         bool              `json:"debug"` // true when BURROW_LOG_FILE is set
 }
 
 // CleanResponse is the preview returned by LoadClean.
@@ -76,6 +84,28 @@ type App struct {
 	// openFolder opens a checked folder; replaceable in tests.
 	openFolder func(path string) error
 
+	// Update machinery: the check is injectable (no real GitHub in tests) and
+	// commands only run from RunUpdate, called by the dialog's Update click.
+	updateMu       sync.Mutex
+	checkMu        sync.Mutex
+	updateChecker  *update.Checker
+	updateRunner   update.Runner
+	updateNotice   *update.Notice
+	updateChecked  bool
+	updateBusy     bool
+	updating       bool
+	updateProgress string
+	updateMessage  string
+	updateError    string
+	updateCheckMsg string
+	moPathFn       func() (string, error)
+	moVersionFn    func(context.Context) (mole.VersionInfo, error)
+	updateChecksFn func(context.Context) map[string]error
+	updateStopFn   func()
+
+	disabledMu sync.Mutex
+	disabled   map[string]string
+
 	logMu sync.Mutex
 }
 
@@ -84,12 +114,19 @@ func NewApp() *App {
 	client := &mole.Client{}
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	a := &App{
-		client:     client,
-		status:     appview.NewStatusState(),
-		rootCtx:    rootCtx,
-		rootCancel: rootCancel,
-		openFolder: launchExplorer,
+		client:        client,
+		status:        appview.NewStatusState(),
+		rootCtx:       rootCtx,
+		rootCancel:    rootCancel,
+		openFolder:    launchExplorer,
+		updateChecker: &update.Checker{StatePath: update.DefaultStatePath()},
+		updateRunner:  update.ExecRunner{},
+		disabled:      map[string]string{},
 	}
+	a.moPathFn = func() (string, error) { return client.Path() }
+	a.moVersionFn = client.Version
+	a.updateChecksFn = a.validateAfterUpdate
+	a.updateStopFn = a.stopForUpdate
 	a.disk = appview.NewDiskSession(driveRoot,
 		func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
 			return client.Analyze(ctx, path)
@@ -131,17 +168,23 @@ func (a *App) stopAll() {
 	}
 }
 
-// Init returns the launch-time values: date, disabled actions, no update
-// notice, and Windows' drive space.
+// Init returns the launch-time values: date, disabled actions, the cached
+// update notice from the last real check, any disabled screens, Burrow's own
+// version and Windows' drive space.
 func (a *App) Init() InitPayload {
 	return InitPayload{
-		Now:     time.Now().Format("2006-01-02"),
-		Actions: Actions{Clean: false, Uninstall: false},
-		Update:  nil,
-		Drive:   a.driveView(),
-		Debug:   os.Getenv("BURROW_LOG_FILE") != "",
+		Now:           time.Now().Format("2006-01-02"),
+		Actions:       Actions{Clean: false, Uninstall: false},
+		Update:        a.cachedNotice(),
+		Disabled:      a.disabledScreens(),
+		BurrowVersion: BurrowVersion,
+		Drive:         a.driveView(),
+		Debug:         os.Getenv("BURROW_LOG_FILE") != "",
 	}
 }
+
+// Version returns Burrow's own version.
+func (a *App) Version() string { return BurrowVersion }
 
 // LogFrontend appends one line from the frontend (console errors, test
 // snapshots) to the file named by BURROW_LOG_FILE. Without that variable it
@@ -201,7 +244,7 @@ func (a *App) isMinimised() bool {
 // While the window is minimised it stops the watch so nothing is polled.
 func (a *App) watchStatus(root context.Context) {
 	for root.Err() == nil {
-		if a.isMinimised() {
+		if a.isMinimised() || a.updateRunning() {
 			a.status.SetPaused(true)
 			if !sleepCtx(root, 400*time.Millisecond) {
 				return
@@ -223,7 +266,7 @@ func (a *App) watchStatus(root context.Context) {
 				drainStatus(ch, 5*time.Second)
 				return
 			case <-ticker.C:
-				if a.isMinimised() {
+				if a.isMinimised() || a.updateRunning() {
 					a.status.SetPaused(true)
 					cancel()
 					ticker.Stop()
@@ -259,7 +302,7 @@ func (a *App) watchStatus(root context.Context) {
 			}
 		}
 		cancel()
-		if a.isMinimised() {
+		if a.isMinimised() || a.updateRunning() {
 			continue
 		}
 		delay := 300 * time.Millisecond

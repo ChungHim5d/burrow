@@ -93,7 +93,8 @@ h2 { margin: 0; font-size: 26px; line-height: 1.15; font-weight: 400; letter-spa
 .menu button { position: relative; z-index: 1; height: 46px; padding: 0 18px; border: 0; border-radius: 23px; background: none; text-align: left; color: var(--mut); transition: color .3s; }
 .menu button:hover, .menu button[aria-current] { color: var(--ink); } .menu button[aria-current] { font-weight: 500; }
 .bubble { position: absolute; left: 0; right: 0; top: 0; height: 46px; border-radius: 23px; --frost: 3px; --glass-a: .38; transform: translateY(calc(var(--i) * 46px)); transition: transform .5s cubic-bezier(.3,1.35,.45,1); }
-.update { margin-top: auto; padding-left: 18px; } .update button { display: block; min-height: 40px; padding: 0; border: 0; background: none; font-weight: 500; color: var(--acc); }
+.update { margin-top: auto; padding-left: 18px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; } .update button { display: block; min-height: 40px; padding: 0; border: 0; background: none; font-weight: 500; color: var(--acc); }
+.update .notice { display: block; } .update .check { min-height: 28px; font-size: 13px; font-weight: 400; color: var(--mut); } .update .check:hover:not(:disabled) { color: var(--ink); } .update button:disabled { opacity: .6; }
 main { overflow: auto; padding: 84px 72px 44px 28px; }
 .screen { max-width: 1560px; margin: 0 auto; min-height: 100%; height: 100%; display: flex; flex-direction: column; gap: 34px; }
 .screen > :not(.cols) { flex-shrink: 0; }

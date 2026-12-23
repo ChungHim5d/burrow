@@ -142,6 +142,18 @@ func (c *Client) timeout(def time.Duration) time.Duration {
 	return def
 }
 
+// Path returns the resolved mo.exe location without running it.
+func (c *Client) Path() (string, error) {
+	return c.resolve()
+}
+
+// Active returns how many mo processes this client is still tracking.
+func (c *Client) Active() int {
+	c.procMu.Lock()
+	defer c.procMu.Unlock()
+	return len(c.procs)
+}
+
 // resolve returns the mo.exe path or ErrNotInstalled.
 func (c *Client) resolve() (string, error) {
 	if c.MoPath != "" {

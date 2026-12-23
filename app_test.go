@@ -5,17 +5,22 @@ import (
 	"testing"
 
 	"Burrow/internal/appview"
+	"Burrow/internal/update"
 )
 
 func TestInitKeepsDestructiveActionsOffAndUpdateEmpty(t *testing.T) {
 	a := NewApp()
 	defer a.stopAll()
+	a.updateChecker = &update.Checker{} // no state file, no network
 	p := a.Init()
 	if p.Actions.Clean || p.Actions.Uninstall {
 		t.Fatalf("actions must stay false: %+v", p.Actions)
 	}
 	if p.Update != nil {
-		t.Fatalf("update notice must be null until step 5, got %v", p.Update)
+		t.Fatalf("update notice must be null when no check has run, got %v", p.Update)
+	}
+	if p.BurrowVersion != BurrowVersion || p.BurrowVersion == "" {
+		t.Fatalf("burrowVersion = %q", p.BurrowVersion)
 	}
 	if p.Drive.Path != `C:\` {
 		t.Fatalf("drive path = %q", p.Drive.Path)

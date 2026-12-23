@@ -17,6 +17,7 @@
   // No sample data lives here: everything starts empty until the backend answers.
   const D = {
     now: '', actions: { clean: false, uninstall: false }, update: null,
+    disabled: {}, checkMessage: '', checking: false, updateBusy: false, updateProgress: '', updateMessage: '',
     status: null, recent: { cpu: [], memory: [], network: [] },
     clean: [], cleanHeadline: { bytes: null, items: null }, cleanPlaces: 0,
     drive: { path: 'C:\\', total: null, free: null },
@@ -252,7 +253,8 @@
     error: (msg = 'Mole returned something Burrow could not read.') => `<div class="state"><h2>That did not work</h2><span class="mut">${esc(msg)}</span>${btn('Try again', 'retry')}</div>`,
     missing: () => `<div class="state"><h2>Mole is not installed</h2><span class="mut">Open a terminal, run this, then check again.</span><code>scoop install mole</code>${btn('Check again', 'retry', 'main')}</div>`,
     empty: (title = 'Nothing here yet', text = 'Your cleanups will show up here.') => `<div class="state"><h2>${esc(title)}</h2><span class="mut">${esc(text)}</span></div>`,
-    cancelled: () => `<div class="state"><h2>Scan cancelled</h2><span class="mut">Nothing was scanned yet.</span>${btn('Scan again', 'scan', 'main')}</div>`
+    cancelled: () => `<div class="state"><h2>Scan cancelled</h2><span class="mut">Nothing was scanned yet.</span>${btn('Scan again', 'scan', 'main')}</div>`,
+    disabled: msg => `<div class="state"><h2>This screen is disabled</h2><span class="mut">${esc(msg || 'Mole changed how this command works, so Burrow turned this screen off.')}</span></div>`
   };
 
   function loadingFor(section) {
@@ -270,6 +272,7 @@
     if (forced === 'missing') return states.missing();
     if (forced === 'empty') return states.empty();
     const sec = ui.section, L = D.load[sec];
+    if (D.disabled[sec] && !forced) return states.disabled(D.disabled[sec]);
     if (sec === 'disk') return diskScreen();
     if (L.state === 'missing') return states.missing();
     if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
@@ -283,6 +286,7 @@
   }
 
   function diskScreen() {
+    if (D.disabled.disk && !q.get('state')) return states.disabled(D.disabled.disk);
     const L = D.load.disk;
     if (L.state === 'missing') return states.missing();
     if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
@@ -552,6 +556,7 @@
   function go(section) {
     if (!SECTIONS.some(s => s.toLowerCase() === section)) return;
     ui.section = section; ui.notice = ''; ui.appError = '';
+    if (D.disabled[section]) { draw(true); return; }
     if (section === 'status') { draw(true); nudgeStatus(); return; }
     if (section === 'clean' && D.load.clean.state === 'idle') { loadClean(); return; }
     if (section === 'disk' && D.load.disk.state === 'idle') { openDisk(); return; }
@@ -571,15 +576,75 @@
   }
 
   function applyUpdate() {
-    const u = D.update;
-    if (u && u.available) {
-      $('.update').innerHTML = `<span class="small mut">Mole ${esc(u.available)} is ready</span><button data-do="update">Update</button>`;
+    const u = D.update, has = !!(u && u.available);
+    const el = $('.update');
+    if (el) {
+      let html = '';
+      if (has) html += `<span class="small mut notice">Mole ${esc(u.available)} is ready</span><button data-do="update">Update</button>`;
+      html += `<button class="check" data-do="check-update" ${D.checking || D.updateBusy ? 'disabled' : ''}>${D.checking ? 'Checking…' : 'Check now'}</button>`;
+      if (!has && D.checkMessage) html += `<span class="small mut notice">${esc(D.checkMessage)}</span>`;
+      el.innerHTML = html;
+    }
+    if (has) {
       $('#notes').textContent = u.notes || '';
       $('#ver').textContent = `Mole ${u.available} is ready`;
       $('#from').textContent = `You have ${u.installed || 'Unknown'}.`;
-    } else {
-      $('.update').innerHTML = '';
     }
+    const runBtn = document.querySelector('dialog button[data-do="run-update"]');
+    if (runBtn) runBtn.disabled = D.updateBusy || !has;
+    const prog = $('#update-progress');
+    if (prog) prog.textContent = D.updateBusy ? (D.updateProgress || 'Working…') : (D.updateMessage || '');
+  }
+
+  function applyUpdateState(s) {
+    if (!s) return;
+    if (Object.prototype.hasOwnProperty.call(s, 'notice')) D.update = s.notice;
+    if (s.disabled) D.disabled = s.disabled;
+    if (typeof s.checkMessage === 'string') D.checkMessage = s.checkMessage;
+    D.updateBusy = !!s.busy;
+    D.updateProgress = s.progress || '';
+    if (s.message) D.updateMessage = s.message;
+    applyUpdate();
+  }
+
+  async function checkUpdate(force) {
+    if (!BACKEND || !BACKEND.CheckUpdate) return;
+    D.checking = true; D.checkMessage = ''; applyUpdate();
+    try {
+      const s = await call('CheckUpdate', !!force);
+      D.checking = false;
+      applyUpdateState(s);
+    } catch (e) {
+      D.checking = false; D.checkMessage = 'Could not check for updates.'; applyUpdate();
+    }
+  }
+
+  let updatePoll = null;
+  function stopUpdatePoll() { if (updatePoll) { clearInterval(updatePoll); updatePoll = null; } }
+
+  // Only the dialog's Update button calls this; nothing updates on its own.
+  async function runUpdate() {
+    if (D.updateBusy) return;
+    D.updateBusy = true; D.updateMessage = ''; D.updateProgress = 'Preparing to update Mole…';
+    applyUpdate();
+    try { await call('RunUpdate'); }
+    catch (e) { D.updateBusy = false; D.updateMessage = errText(e); applyUpdate(); return; }
+    stopUpdatePoll();
+    const tick = async () => {
+      try {
+        const s = await call('GetUpdateState');
+        D.updateMessage = s.message || D.updateMessage;
+        applyUpdateState(s);
+        if (!s.busy) {
+          stopUpdatePoll();
+          D.updateBusy = false; applyUpdate();
+          draw();
+          if (ui.section === 'status' && !D.disabled.status) nudgeStatus();
+        }
+      } catch (e) { /* keep polling */ }
+    };
+    updatePoll = setInterval(tick, 450);
+    tick();
   }
 
   // ----- Events -----
@@ -594,8 +659,10 @@
       else { ui.folder = d.folder; draw(); }
     }
     else if (d.app) { ui.app = d.app; ui.appError = ''; draw(); }
-    else if (d.do === 'update') { $('dialog').showModal(); Glass.attach(document.body); }
+    else if (d.do === 'update') { if (D.update && D.update.available) { $('dialog').showModal(); Glass.attach(document.body); } }
     else if (d.do === 'close') $('dialog').close();
+    else if (d.do === 'check-update') checkUpdate(true);
+    else if (d.do === 'run-update') runUpdate();
     else if (d.do === 'scan') startScan();
     else if (d.do === 'cancel') cancelScan();
     else if (d.do === 'back') diskBack();
@@ -653,12 +720,15 @@
       D.now = init.now || D.now;
       D.actions = init.actions || D.actions;
       D.update = init.update ?? null;
+      D.disabled = init.disabled || {};
+      if (init.burrowVersion) { const bv = $('#burrow-version'); if (bv) bv.textContent = 'v' + init.burrowVersion; }
       D.debug = !!init.debug;
       if (init.drive) D.drive = init.drive;
     } catch (e) { /* the screens show their own errors when they load */ }
     applyUpdate();
     if (ui.section === 'status') { draw(); statusTick(); }
     else go(ui.section);
+    if (BACKEND && BACKEND.CheckUpdate) checkUpdate(false);
   }
   boot();
 })();
