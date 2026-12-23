@@ -1,0 +1,356 @@
+package uninstall
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"Burrow/internal/recycle"
+)
+
+// CommandContext supplies everything ParseUninstallCommand needs; tests inject
+// a sandbox file lookup, environment and Windows directory.
+type CommandContext struct {
+	Env         func(string) string
+	WindowsDir  string
+	FileExists  func(path string) bool
+	IsFixedPath func(path string) bool
+}
+
+// Command is a parsed executable + argument list. It is never a shell string.
+type Command struct {
+	Exe  string
+	Args []string
+}
+
+var (
+	steamURLRe = regexp.MustCompile(`(?i)steam://uninstall/(\d+)`)
+	steamKeyRe = regexp.MustCompile(`(?i)^Steam App (\d+)$`)
+	driveAbsRe = regexp.MustCompile(`^[A-Za-z]:\\`)
+	shellOps   = "&|<>;^`\r\n\x00"
+)
+
+// Shell interpreter names are never launched, even if a registry entry names
+// one as its uninstaller (that would be running a shell / command text).
+var forbiddenExes = map[string]bool{
+	"cmd.exe": true, "powershell.exe": true, "pwsh.exe": true, "wscript.exe": true,
+	"cscript.exe": true, "mshta.exe": true, "conhost.exe": true, "bash.exe": true,
+	"sh.exe": true, "wsl.exe": true, "explorer.exe": true,
+}
+
+var quietMsiArgs = map[string]bool{
+	"/qn": true, "-qn": true, "/quiet": true, "-quiet": true, "/qb": true, "-qb": true,
+	"/passive": true, "-passive": true,
+}
+
+// DetectSteam reports whether this entry belongs to Steam and returns the
+// canonical steam://uninstall/<id> URL. It matches a key named "Steam App <n>"
+// or an UninstallString carrying steam://uninstall/<n>.
+func DetectSteam(keyName, uninstallString string) (string, bool) {
+	if m := steamURLRe.FindStringSubmatch(uninstallString); m != nil {
+		return "steam://uninstall/" + m[1], true
+	}
+	if m := steamKeyRe.FindStringSubmatch(strings.TrimSpace(keyName)); m != nil {
+		return "steam://uninstall/" + m[1], true
+	}
+	return "", false
+}
+
+// IsMsiQuietArgs reports whether the arguments would run Windows Installer
+// silently. Burrow never adds these and refuses a normal command that already
+// only asks for a silent run.
+func IsMsiQuietArgs(exe string, args []string) bool {
+	if !strings.EqualFold(filepath.Base(exe), "msiexec.exe") {
+		return false
+	}
+	for _, a := range args {
+		if quietMsiArgs[strings.ToLower(strings.TrimSpace(a))] {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseUninstallCommand turns the registered NORMAL UninstallString into
+// exe + argument list, or returns a plain error when the command is unclear,
+// ambiguous, uses shell features, points at a missing/UNC/removable program,
+// or names a shell interpreter. Burrow never falls back to
+// QuietUninstallString or adds silent switches.
+func ParseUninstallCommand(raw string, ctx CommandContext) (Command, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return Command{}, recycle.NewUserError("This app's uninstall command is empty, so Burrow won't run it.")
+	}
+	if hasShellOps(text) {
+		return Command{}, recycle.NewUserError("This app's uninstall command uses shell features, so Burrow won't run it.")
+	}
+	expanded, err := expandEnv(text, ctx.Env)
+	if err != nil {
+		return Command{}, recycle.NewUserError("This app's uninstall command uses a Windows setting Burrow can't expand, so it won't run it.")
+	}
+	expanded = strings.TrimSpace(expanded)
+	if hasShellOps(expanded) {
+		return Command{}, recycle.NewUserError("This app's uninstall command uses shell features, so Burrow won't run it.")
+	}
+
+	var exeRaw, rest string
+	if strings.HasPrefix(expanded, `"`) {
+		end := strings.Index(expanded[1:], `"`)
+		if end < 0 {
+			return Command{}, recycle.NewUserError("This app's uninstall command has an unbalanced quote, so Burrow won't run it.")
+		}
+		exeRaw = expanded[1 : 1+end]
+		rest = expanded[2+end:]
+		if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+			return Command{}, recycle.NewUserError("This app's uninstall command is unclear, so Burrow won't run it.")
+		}
+		rest = strings.TrimSpace(rest)
+	} else {
+		first := expanded
+		if i := strings.IndexAny(expanded, " \t"); i >= 0 {
+			first = expanded[:i]
+		}
+		if strings.EqualFold(first, "msiexec.exe") || strings.EqualFold(first, "msiexec") {
+			exeRaw = msiexecPath(ctx)
+			rest = strings.TrimSpace(expanded[len(first):])
+		} else if ctx.FileExists != nil && ctx.FileExists(strings.TrimRight(expanded, " \t")) {
+			exeRaw = strings.TrimRight(expanded, " \t")
+		} else {
+			// An unquoted path with spaces: Windows resolves the longest
+			// prefix that is an existing file (like Mole's Split-UninstallCommand
+			// resolves an unquoted path to the longest existing prefix).
+			found := false
+			if driveAbsRe.MatchString(expanded) {
+				for i := len(expanded) - 1; i > 2; i-- {
+					if expanded[i] != ' ' && expanded[i] != '\t' {
+						continue
+					}
+					candidate := strings.TrimRight(expanded[:i], " \t")
+					if ctx.FileExists != nil && ctx.FileExists(candidate) {
+						exeRaw = candidate
+						rest = strings.TrimSpace(expanded[i+1:])
+						found = true
+						break
+					}
+				}
+			}
+			if !found {
+				return Command{}, recycle.NewUserError("Burrow could not find the uninstall program this app lists on a local fixed drive, so it won't run it.")
+			}
+		}
+	}
+
+	exeRaw = strings.TrimSpace(exeRaw)
+	if strings.EqualFold(exeRaw, "msiexec.exe") || strings.EqualFold(exeRaw, "msiexec") {
+		exeRaw = msiexecPath(ctx)
+	}
+	if strings.HasPrefix(exeRaw, `\\`) {
+		return Command{}, recycle.NewUserError("This app's uninstaller is on a network path, so Burrow won't run it.")
+	}
+	if exeRaw == "" || !driveAbsRe.MatchString(exeRaw) {
+		return Command{}, recycle.NewUserError("This app's uninstall command does not start with an absolute program path, so Burrow won't run it.")
+	}
+	exe := filepath.Clean(exeRaw)
+	if strings.ContainsRune(exe, ':') && strings.IndexByte(exe, ':') != 1 {
+		return Command{}, recycle.NewUserError("This app's uninstall command is unclear, so Burrow won't run it.")
+	}
+	if !strings.EqualFold(filepath.Ext(exe), ".exe") {
+		return Command{}, recycle.NewUserError("This app's uninstaller is not an .exe program, so Burrow won't run it.")
+	}
+	if forbiddenExes[strings.ToLower(filepath.Base(exe))] {
+		return Command{}, recycle.NewUserError("This app's uninstall command names a shell or Windows tool, so Burrow won't run it.")
+	}
+	if ctx.WinDir() != "" {
+		if rel, rerr := filepath.Rel(strings.ToLower(ctx.WinDir()), strings.ToLower(exe)); rerr == nil && !strings.HasPrefix(rel, "..") {
+			base := strings.ToLower(filepath.Base(exe))
+			if base == "cmd.exe" || base == "powershell.exe" || base == "pwsh.exe" || base == "wscript.exe" || base == "cscript.exe" || base == "mshta.exe" {
+				return Command{}, recycle.NewUserError("This app's uninstall command names a shell or Windows tool, so Burrow won't run it.")
+			}
+		}
+	}
+
+	args, err := tokenizeWindowsArgs(rest)
+	if err != nil {
+		return Command{}, recycle.NewUserError("This app's uninstall command has an unbalanced quote, so Burrow won't run it.")
+	}
+	if IsMsiQuietArgs(exe, args) {
+		return Command{}, recycle.NewUserError("This app's uninstall command asks Windows Installer to run silently, so Burrow won't run it.")
+	}
+	if ctx.IsFixedPath != nil && !ctx.IsFixedPath(exe) {
+		return Command{}, recycle.NewUserError("This app's uninstaller is not on a local fixed drive, so Burrow won't run it.")
+	}
+	if ctx.FileExists == nil || !ctx.FileExists(exe) {
+		return Command{}, recycle.NewUserError("Burrow could not find the uninstall program this app lists, so it won't run it.")
+	}
+	return Command{Exe: exe, Args: args}, nil
+}
+
+// WinDir is a small helper so CommandContext can be built inline in tests.
+func (c CommandContext) WinDir() string { return c.WindowsDir }
+
+func msiexecPath(ctx CommandContext) string {
+	win := ctx.WindowsDir
+	if win == "" && ctx.Env != nil {
+		win = ctx.Env("SystemRoot")
+	}
+	if win == "" {
+		win = `C:\Windows`
+	}
+	return filepath.Join(win, "System32", "msiexec.exe")
+}
+
+func hasShellOps(s string) bool {
+	return strings.ContainsAny(s, shellOps)
+}
+
+func expandEnv(s string, env func(string) string) (string, error) {
+	if env == nil {
+		env = func(string) string { return "" }
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '%' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		j := strings.IndexByte(s[i+1:], '%')
+		if j < 0 {
+			return "", fmt.Errorf("unclosed %%")
+		}
+		name := s[i+1 : i+1+j]
+		if name == "" {
+			return "", fmt.Errorf("empty variable")
+		}
+		val, ok := lookupEnv(env, name)
+		if !ok {
+			return "", fmt.Errorf("unknown variable %q", name)
+		}
+		b.WriteString(val)
+		i = i + 1 + j + 1
+	}
+	return b.String(), nil
+}
+
+func lookupEnv(env func(string) string, name string) (string, bool) {
+	if v := env(name); v != "" {
+		return v, true
+	}
+	// Case-insensitive fallback: tests may register "SystemRoot" and look up
+	// "systemroot" (and Windows env names are case-insensitive).
+	if v := env(strings.ToUpper(name)); v != "" {
+		return v, true
+	}
+	if v := env(strings.ToLower(name)); v != "" {
+		return v, true
+	}
+	return "", false
+}
+
+// tokenizeWindowsArgs splits an argument string the way Windows' C runtime /
+// CommandLineToArgvW does: whitespace separates, backslashes before a quote
+// are special, 2n backslashes + quote give n backslashes and toggle quoting,
+// 2n+1 give n backslashes + a literal quote. An unbalanced quote is an error
+// (Burrow refuses ambiguous commands instead of guessing).
+func tokenizeWindowsArgs(s string) ([]string, error) {
+	var args []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var b strings.Builder
+		inQuote := false
+		for i < len(s) {
+			c := s[i]
+			if (c == ' ' || c == '\t') && !inQuote {
+				break
+			}
+			if c == '\\' {
+				n := 0
+				for i < len(s) && s[i] == '\\' {
+					n++
+					i++
+				}
+				if i < len(s) && s[i] == '"' {
+					for k := 0; k < n/2; k++ {
+						b.WriteByte('\\')
+					}
+					if n%2 == 1 {
+						b.WriteByte('"')
+						i++
+					}
+					// even: leave the quote for the quote branch to toggle
+				} else {
+					for k := 0; k < n; k++ {
+						b.WriteByte('\\')
+					}
+				}
+				continue
+			}
+			if c == '"' {
+				inQuote = !inQuote
+				i++
+				continue
+			}
+			b.WriteByte(c)
+			i++
+		}
+		if inQuote {
+			return nil, fmt.Errorf("unbalanced quote")
+		}
+		args = append(args, b.String())
+	}
+	return args, nil
+}
+
+// QuoteArgs joins args into the lpParameters string ShellExecuteEx expects.
+// It is the inverse of tokenizeWindowsArgs: every argument that is empty or
+// contains whitespace or a quote is wrapped in quotes; backslashes before a
+// quote (and trailing backslashes before the closing quote) are doubled.
+func QuoteArgs(args []string) string {
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		parts = append(parts, QuoteArg(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+// QuoteArg quotes one argument for a Windows command line.
+func QuoteArg(a string) string {
+	if a != "" && !strings.ContainsAny(a, " \t\n\v\"") {
+		return a
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c == '\\' {
+			slashes++
+			continue
+		}
+		if c == '"' {
+			for k := 0; k < slashes*2+1; k++ {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			slashes = 0
+			continue
+		}
+		for k := 0; k < slashes; k++ {
+			b.WriteByte('\\')
+		}
+		slashes = 0
+		b.WriteByte(c)
+	}
+	for k := 0; k < slashes*2; k++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
+}
