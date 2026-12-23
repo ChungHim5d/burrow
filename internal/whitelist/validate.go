@@ -12,6 +12,8 @@ type ValidateOptions struct {
 	FixedDrive func(letter string) bool
 	// Resolve follows symlinks and junctions down the existing parts of a path.
 	Resolve func(path string) (string, error)
+	// LongPath expands 8.3 short names in the existing part of a path.
+	LongPath func(path string) (string, error)
 	// ProfileRoot is the user profile folder whose root is too broad to keep.
 	// Empty means the current %USERPROFILE%.
 	ProfileRoot string
@@ -29,6 +31,9 @@ func defaultOptions(opts ValidateOptions) ValidateOptions {
 	}
 	if opts.Resolve == nil {
 		opts.Resolve = DefaultResolve
+	}
+	if opts.LongPath == nil {
+		opts.LongPath = DefaultLongPath
 	}
 	if opts.ProfileRoot == "" {
 		opts.ProfileRoot = os.Getenv("USERPROFILE")
@@ -125,6 +130,22 @@ func ValidatePath(line string, opts ValidateOptions) error {
 		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
 			return plainError("That path can't be kept: it is not a valid Windows path.")
 		}
+	}
+	// Expand 8.3 short names first (C:\PROGRA~1 is C:\Program Files). Mole
+	// matches lines as text, so a short spelling would not protect the path
+	// it names; Burrow refuses it rather than write an alias.
+	long, err := opts.LongPath(clean)
+	if err != nil {
+		return plainError("That path can't be kept: it could not be checked safely.")
+	}
+	long = strings.TrimRight(filepath.Clean(long), `\`)
+	if !strings.EqualFold(long, clean) {
+		if len(long) > 3 {
+			if err := checkNotBroad(long, strings.Split(long[3:], "\\"), opts.ProfileRoot); err != nil {
+				return err
+			}
+		}
+		return plainError("That path can't be kept: it uses a short (8.3) name. Use the full folder name.")
 	}
 	if err := checkNotBroad(clean, segs, opts.ProfileRoot); err != nil {
 		return err

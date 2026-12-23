@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"Burrow/internal/appview"
@@ -195,6 +196,21 @@ func (a *App) startup(ctx context.Context) {
 	s := a.ensureSettingsLoaded()
 	a.disk.SetDefaultDrive(s.DefaultDrive)
 	a.startWatch()
+}
+
+// singleInstanceID names Burrow's Wails single-instance lock. A second launch
+// hands over to the running window and exits, so two windows never share the
+// Clean data folder (the clean run lock still guards that independently).
+const singleInstanceID = "burrow-desktop-5f0c2a7e-9d41-4b8e-a3c6-1e7d2b9f4a10"
+
+// onSecondInstanceLaunch brings the existing window to the front when Burrow
+// is launched again.
+func (a *App) onSecondInstanceLaunch(options.SecondInstanceData) {
+	if a.ctx == nil {
+		return
+	}
+	wailsruntime.WindowUnminimise(a.ctx)
+	wailsruntime.WindowShow(a.ctx)
 }
 
 // beforeClose and shutdown make sure no mo process outlives the window,

@@ -181,6 +181,9 @@ type whitelistFingerprint struct {
 
 type earlierState struct {
 	marker markerFile
+	// refreshed is true when the marker was found by a re-read after this
+	// manager started (another Burrow instance wrote it).
+	refreshed bool
 }
 
 // Manager owns the Clean flow for one app instance.
@@ -201,6 +204,7 @@ type Manager struct {
 	msg      string
 	earlier  *earlierState
 	procInfo func(pid int) (ProcessInfo, error)
+	runLk    *runLock // OS-level lock held for the whole real run
 }
 
 // New creates a Manager. If DataDir holds a stale "running" marker (Burrow
@@ -249,6 +253,76 @@ func New(cfg Config) *Manager {
 
 func (m *Manager) markerPath() string {
 	return filepath.Join(m.cfg.DataDir, "clean-run.json")
+}
+
+// lockPath is the file held exclusively while a real clean runs, so no other
+// manager or Burrow process can start one at the same time.
+func (m *Manager) lockPath() string {
+	return filepath.Join(m.cfg.DataDir, "clean-run.lock")
+}
+
+// acquireRun takes the OS-level run lock. held is true when another manager
+// or process holds it.
+func (m *Manager) acquireRun() (lk *runLock, held bool, err error) {
+	if m.cfg.DataDir == "" {
+		return nil, false, errors.New("Burrow's data folder is not set.")
+	}
+	if err := m.guard("mkdir", m.cfg.DataDir); err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(m.cfg.DataDir, 0o755); err != nil {
+		return nil, false, err
+	}
+	p := m.lockPath()
+	if err := m.guard("write", p); err != nil {
+		return nil, false, err
+	}
+	lk, err = acquireRunLock(p)
+	if errors.Is(err, errRunLockHeld) {
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return lk, false, nil
+}
+
+// refreshMarker re-reads the marker so a clean started by another Burrow
+// instance after this manager was created still blocks a new one. The own
+// run is skipped (its marker is this manager's).
+func (m *Manager) refreshMarker() {
+	if m.cfg.DataDir == "" {
+		return
+	}
+	m.mu.Lock()
+	own := m.phase == PhaseRunning || m.runLk != nil
+	m.mu.Unlock()
+	if own {
+		return
+	}
+	p := m.markerPath()
+	if err := m.guard("read", p); err != nil {
+		return
+	}
+	var mk markerFile
+	data, err := os.ReadFile(p)
+	live := err == nil && json.Unmarshal(data, &mk) == nil && mk.State == "running" && m.markerStillRunning(mk)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if live {
+		if m.earlier == nil || m.earlier.marker != mk {
+			m.earlier = &earlierState{marker: mk, refreshed: true}
+		}
+		return
+	}
+	// Another instance's run ended (or its marker went away): no notice here,
+	// that instance reports its own result.
+	if m.earlier != nil && m.earlier.refreshed {
+		m.earlier = nil
+		if m.msg == stillRunningMsg {
+			m.msg = ""
+		}
+	}
 }
 
 func (m *Manager) guard(op, p string) error {
@@ -341,6 +415,7 @@ func (m *Manager) markerStillRunning(mk markerFile) bool {
 // (from the marker or this client), refreshing a stale marker to an
 // interruption notice when its process has ended.
 func (m *Manager) blockedByEarlier() bool {
+	m.refreshMarker()
 	m.mu.Lock()
 	earlier := m.earlier
 	m.mu.Unlock()
@@ -528,6 +603,15 @@ func (m *Manager) PrepareClean(ctx context.Context) (StateView, error) {
 	defer m.flowMu.Unlock()
 	if m.blockedByEarlier() {
 		return m.GetState(), errors.New(stillRunningMsg)
+	}
+	// Another manager or Burrow process holding the run lock is cleaning.
+	if m.cfg.DataDir != "" {
+		if lk, held, err := m.acquireRun(); held {
+			m.noteStillRunning()
+			return m.GetState(), errors.New(stillRunningMsg)
+		} else if err == nil {
+			lk.release()
+		}
 	}
 
 	m.mu.Lock()
@@ -778,6 +862,27 @@ func (m *Manager) ConfirmClean(previewID string) (StateView, error) {
 			return m.GetState(), errors.New(msg)
 		}
 	}
+	// Hold the OS-level run lock from here until the real run ends; if another
+	// manager or Burrow process holds it, a clean may still be running.
+	lk, held, lerr := m.acquireRun()
+	if held {
+		m.noteStillRunning()
+		return m.GetState(), errors.New(stillRunningMsg)
+	}
+	if lerr != nil {
+		return m.GetState(), errors.New("Burrow could not record the clean state, so nothing was started.")
+	}
+	started := false
+	defer func() {
+		if !started {
+			lk.release()
+		}
+	}()
+	// Re-check under the lock: a marker written by another instance whose mo
+	// is still alive (even if that Burrow has ended) also blocks.
+	if m.blockedByEarlier() {
+		return m.GetState(), errors.New(stillRunningMsg)
+	}
 
 	now := m.now()
 	m.mu.Lock()
@@ -816,6 +921,7 @@ func (m *Manager) ConfirmClean(previewID string) (StateView, error) {
 	ps := m.prev
 	startTime := now.Format(time.RFC3339)
 	m.prev = nil
+	m.runLk = lk
 	m.phase = PhaseRunning
 	m.msg = ""
 	m.runAt = now
@@ -833,11 +939,13 @@ func (m *Manager) ConfirmClean(previewID string) (StateView, error) {
 		m.prev = ps
 		m.phase = PhaseReady
 		m.run = nil
+		m.runLk = nil
 		st := m.stateLocked()
 		m.mu.Unlock()
 		return st, errors.New("Burrow could not record the clean state, so nothing was started.")
 	}
 
+	started = true
 	go m.executeReal(ps, startTime)
 	m.mu.Lock()
 	st := m.stateLocked()
@@ -975,8 +1083,17 @@ func (m *Manager) executeReal(ps *previewState, startTime string) {
 	m.run = &final
 	m.phase = PhaseDone
 	m.msg = ""
+	lk := m.runLk
+	m.runLk = nil
 	m.mu.Unlock()
+	lk.release()
 	_ = ps
+}
+
+func (m *Manager) noteStillRunning() {
+	m.mu.Lock()
+	m.msg = stillRunningMsg
+	m.mu.Unlock()
 }
 
 // checkPreviewForKeep returns the current preview if it matches and is usable.

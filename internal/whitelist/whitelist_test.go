@@ -511,3 +511,48 @@ func TestDuplicateLinesAddAndUndo(t *testing.T) {
 		t.Fatal("ambiguous undo changed the file")
 	}
 }
+
+func TestShortNamesNormalisedBeforeValidation(t *testing.T) {
+	long := map[string]string{
+		`C:\PROGRA~1\Vendor`:         `C:\Program Files\Vendor`,
+		`C:\WINDOW~1`:                `C:\Windows`,
+		`C:\USERS~1\other`:           `C:\Users\other`,
+		`C:\PROGRA~1\Vendor\App\sub`: `C:\Program Files\Vendor\App\sub`,
+		`C:\Data\LONGFO~1\x`:         `C:\Data\Long folder name\x`,
+	}
+	opts := ValidateOptions{
+		FixedDrive:  func(string) bool { return true },
+		Resolve:     func(p string) (string, error) { return p, nil },
+		ProfileRoot: `C:\Users\me`,
+		LongPath: func(p string) (string, error) {
+			if l, ok := long[p]; ok {
+				return l, nil
+			}
+			return p, nil
+		},
+	}
+	for _, p := range []string{`C:\PROGRA~1\Vendor`, `C:\WINDOW~1`, `C:\USERS~1\other`} {
+		if err := ValidatePath(p, opts); err == nil || !strings.Contains(err.Error(), "too broad") {
+			t.Errorf("ValidatePath(%q) = %v, want too broad", p, err)
+		}
+	}
+	for _, p := range []string{`C:\PROGRA~1\Vendor\App\sub`, `C:\Data\LONGFO~1\x`} {
+		if err := ValidatePath(p, opts); err == nil || !strings.Contains(err.Error(), "short (8.3) name") {
+			t.Errorf("ValidatePath(%q) = %v, want short-name refusal", p, err)
+		}
+	}
+	if err := ValidatePath(`C:\Data\Long folder name\x`, opts); err != nil {
+		t.Errorf("long spelling refused: %v", err)
+	}
+	// The real expander (read-only) on this machine, when short names exist.
+	if l, _ := DefaultLongPath(`C:\PROGRA~1`); strings.EqualFold(l, `C:\Program Files`) {
+		if err := ValidatePath(`C:\PROGRA~1\x`, ValidateOptions{FixedDrive: func(string) bool { return true }}); err == nil || !strings.Contains(err.Error(), "too broad") {
+			t.Errorf("real C:\\PROGRA~1\\x = %v, want too broad", err)
+		}
+	} else {
+		t.Logf("no 8.3 name for C:\\Program Files here (%q); real check skipped", l)
+	}
+	if l, err := DefaultLongPath(`c:\does-not-exist-burrow\x`); err != nil || !strings.EqualFold(l, `c:\does-not-exist-burrow\x`) {
+		t.Errorf("missing path changed: %q %v", l, err)
+	}
+}
