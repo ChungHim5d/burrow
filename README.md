@@ -1,3 +1,5 @@
+<img src="design/icon.svg" width="40" height="40" alt="Burrow icon">
+
 # Burrow
 
 A calm Windows desktop app for [Mole](https://github.com/tw93/Mole), the free command-line tool that checks and cleans your PC.

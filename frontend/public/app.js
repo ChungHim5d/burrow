@@ -329,7 +329,7 @@
         panel('Data', row("Burrow's logs", 'Useful when something goes wrong.', `<button class="pbtn" data-do="open-logs">Open log folder</button>`) +
           (ui.resetConfirm ? `<div class="confirm" role="alertdialog" aria-label="Reset settings"><div><span class="med">Reset all settings?</span><span class="small mut" style="display:block;margin-top:3px">Theme, start page and drives go back to default.</span></div><div><button class="pbtn" data-do="reset-cancel">Cancel</button><button class="pbtn danger" data-do="reset">Reset</button></div></div>`
             : row('Reset settings', 'Back to how Burrow first started. Logs are kept.', `<button class="pbtn" data-do="reset-ask">Reset settings…</button>`))),
-        panel('About', `<div class="about"><span class="mark" aria-hidden="true"></span><div><span class="med big">Burrow</span> <span class="mut num">${esc(si.burrowVersion || 'Unknown')}</span><span class="small mut" style="display:block;margin-top:2px">A calm window for Mole on Windows.</span></div></div>`)
+        panel('About', `<div class="about"><img class="mark" src="/icon.svg" alt="" width="48" height="48"><div><span class="med big">Burrow</span> <span class="mut num">${esc(si.burrowVersion || 'Unknown')}</span><span class="small mut" style="display:block;margin-top:2px">A calm window for Mole on Windows.</span></div></div>`)
       ];
       const msg = ui.settingsError ? `<p class="small mut" role="status">${esc(ui.settingsError)}</p>` : (ui.settingsMessage ? `<p class="small mut" role="status">${esc(ui.settingsMessage)}</p>` : '');
       return head('Settings', 'Changes are saved as you make them.') + msg + `<div class="sets"><div>${left.join('')}</div><div>${right.join('')}</div></div>`;
