@@ -25,7 +25,7 @@
       hasScan: false, scannedAt: 0, path: 'C:\\', name: 'C:', scanStatus: '', partial: false, unscanned: null,
       totalSize: null, entries: [], breadcrumb: [], canBack: false
     },
-    analyze: {}, apps: [], history: { sessions: [] }, debug: false,
+    analyze: {}, biggestFiles: {}, apps: [], history: { sessions: [] }, debug: false,
     load: {
       status: { state: 'idle', error: '' }, clean: { state: 'idle', error: '' }, disk: { state: 'idle', error: '' },
       apps: { state: 'idle', error: '' }, history: { state: 'idle', error: '' }
@@ -76,6 +76,48 @@
     return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + t;
   };
 
+  function diskParts() {
+    const k = D.disk, entries = k.entries || [];
+    const sized = entries.filter(e => e.size != null).sort((a, b) => b.size - a.size);
+    const used = sum(sized, e => e.size);
+    // Folders under 5% are joined into "Everything else" so every layer stays readable and true to scale.
+    const main = used > 0 ? sized.filter(e => e.size / used >= .05).slice(0, 6) : [], rest = sized.filter(e => !main.includes(e));
+    const layers = [...main, ...(rest.length ? [{ name: 'Everything else', path: null, size: sum(rest, e => e.size), items: rest }] : [])].reverse();
+    const pick = layers.find(l => l.name === ui.folder) || layers[layers.length - 1] || null;
+    return { k, entries, sized, used, layers, pick };
+  }
+
+  // Draws the wavy strata after the DOM exists so the vertical scale is known.
+  // Labels follow the wave: 9 drawing units of shift (up on the left, down on
+  // the right) scaled to the chart height, and thin layers keep a minimum
+  // height so the text clears both wavy borders.
+  function renderStrata() {
+    const el = document.getElementById('strata');
+    if (!el) return;
+    const { used, layers, pick } = diskParts();
+    const H = 500, inner = H - 28, bend = 44;
+    const chartH = el.clientHeight || H;
+    const delta = 9 * chartH / H;
+    const minUnits = Math.ceil((27 + 0.72 * delta) * H / chartH);
+    const raw = layers.map(l => used > 0 ? l.size / used * inner : 0);
+    let heights = raw.slice();
+    const small = raw.filter(h => h < minUnits).length;
+    if (layers.length > 1 && small > 0) {
+      const bigSum = raw.filter(h => h >= minUnits).reduce((n, h) => n + h, 0);
+      const scale = bigSum > 0 ? Math.max(0, inner - small * minUnits) / bigSum : 0;
+      heights = raw.map(h => h < minUnits ? minUnits : h * scale);
+    }
+    let y = 14, paths = '', labels = '';
+    if (used > 0) layers.forEach((l, i) => {
+      const h = heights[i], y2 = y + h, n = layers.length, half = Math.floor(n / 2), light = i >= half,
+        mix = light ? 78 + 22 * (i - half + 1) / (n - half) : 20 + 28 * i / Math.max(1, half - 1); // skips mid tones, where no text colour is readable
+      paths += `<path style="fill:color-mix(in oklab, var(--acc) ${mix}%, var(--ground))" d="M0 ${y} C200 ${y - bend} 400 ${y + bend} 600 ${y} L600 ${y2} C400 ${y2 + bend} 200 ${y2 - bend} 0 ${y2} Z"/>`;
+      labels += `<button data-folder="${esc(l.name)}" data-id="${esc(l.id || '')}" data-dir="${l.is_dir ? '1' : ''}" aria-pressed="${l === pick}" class="${h > 90 ? 'wide' : ''}" style="top:${y / H * 100}%;height:${h / H * 100}%;color:${light ? 'var(--on)' : 'var(--ink)'}"><span style="top:${-delta}px">${esc(l.name)}</span><span class="num" style="top:${delta}px">${size(l.size)}</span></button>`;
+      y = y2;
+    });
+    el.innerHTML = `<svg viewBox="0 0 600 ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>${labels}`;
+  }
+
   const screens = {
     status() {
       const s = D.status;
@@ -116,53 +158,53 @@
       const H = D.cleanHeadline || {};
       const total = H.bytes;
       const on = D.clean.filter((_, i) => !ui.off.has(i));
+      const allOn = on.length === D.clean.length;
       const tone = i => 'tone' + Math.min(i, 4);
-      const headline = total == null ? 'Cleanup size Unknown' : `${size(total)} can go`;
+      let headline, btnLabel;
+      if (allOn) {
+        // Everything ticked: keep Mole's Potential space headline.
+        headline = total == null ? 'Cleanup size Unknown' : `${size(total)} can go`;
+        btnLabel = 'Clean' + (total == null ? '' : ' ' + size(total));
+      } else if (!on.length) {
+        headline = 'Nothing selected';
+        btnLabel = 'Clean';
+      } else {
+        // Some unticked: sum the ticked sections ("About", or "At least" when
+        // any ticked section has unknown sizes; nothing known = Unknown).
+        const known = sum(on.filter(c => c.bytes != null), c => c.bytes);
+        const hasUnknown = on.some(c => c.bytes == null);
+        const hasAtLeast = on.some(c => c.atLeast);
+        const selText = known > 0 && (hasUnknown || hasAtLeast) ? `At least ${size(known)} selected` : known > 0 ? `About ${size(known)} selected` : 'Unknown selected';
+        headline = selText;
+        btnLabel = `Clean ${selText}`;
+      }
       const sub = `From ${D.clean.length} ${D.clean.length === 1 ? 'place' : 'places'}. Nothing is removed until you say so.`;
       const bands = D.clean.map((c, i) => `<i class="${tone(i)} ${ui.off.has(i) ? 'off' : ''}" style="flex:${c.bytes != null ? c.bytes / 1024 ** 2 : 0.001} 1 0"></i>`).join('');
+      const items = n => `${n.toLocaleString('en-GB')} ${n === 1 ? 'item' : 'items'}`;
+      const fileLabel = f => {
+        const amt = f.bytes == null ? 'Unknown' : f.atLeast ? `At least ${size(f.bytes)}` : size(f.bytes);
+        const count = f.count != null ? (f.countAtLeast ? `at least ${items(f.count)}` : items(f.count)) : null;
+        return `${esc(f.name)} — ${amt}${count ? ` (${count})` : ''}`;
+      };
       const rows = D.clean.map((c, i) => {
-        const open = ui.cleanOpen.has(i), files = c.files || [];
+        const open = ui.cleanOpen.has(i), details = c.files || [];
         const amt = c.bytes == null ? 'Unknown' : c.atLeast ? `At least ${size(c.bytes)}` : size(c.bytes);
-        const fileWord = files.length === 1 ? '1 file' : `${files.length} files`;
-        const filesHtml = open ? `<span class="small mut" style="display:block;margin-top:8px">${files.map(f => `${esc(f.name)} — ${f.bytes != null ? size(f.bytes) : 'Unknown'}${f.count != null && f.count !== 1 ? ` (${f.count} items)` : ''}`).join('<br>') || 'No files listed.'}</span>` : '';
-        return `<div class="row ${tone(i)}"><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide' : 'Show'} ${fileWord}</span>${filesHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
+        const countText = c.count != null ? (c.countAtLeast ? `at least ${items(c.count)}` : items(c.count)) : null;
+        const toggle = countText ? `Show details (${countText})` : 'Show details';
+        const detailsHtml = open ? `<span class="small mut" style="display:block;margin:12px 0 4px;line-height:1.65">${details.map(fileLabel).join('<br>') || 'No details listed.'}</span>` : '';
+        return `<div class="row ${tone(i)}"${open ? ' style="padding:12px 0"' : ''}><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide details' : toggle}</span>${detailsHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
       }).join('');
       return head(headline, sub) +
         `<div class="bands" aria-hidden="true">${bands}</div>
         <section class="glass panel list">${rows}</section>
-        <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn('Clean' + (total == null ? '' : ' ' + size(total)), 'clean', 'main', true)}</footer>`;
+        <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn(btnLabel, 'clean', 'main', true)}</footer>`;
     },
     disk() {
-      const k = D.disk, dv = D.drive || {};
+      const { k, entries, used, layers, pick } = diskParts();
+      const dv = D.drive || {};
       const total = dv.total, free = dv.free;
       const driveLetter = String(dv.path || 'C:\\').replace(/[:\\]+$/g, '') || 'C';
       const usedDrive = total != null && free != null ? total - free : null;
-      const entries = k.entries || [];
-      const sized = entries.filter(e => e.size != null).sort((a, b) => b.size - a.size);
-      const used = sum(sized, e => e.size);
-      // Folders under 5% are joined into "Everything else" so every layer stays readable and true to scale.
-      const main = used > 0 ? sized.filter(e => e.size / used >= .05).slice(0, 6) : [], rest = sized.filter(e => !main.includes(e));
-      const layers = [...main, ...(rest.length ? [{ name: 'Everything else', path: null, size: sum(rest, e => e.size), items: rest }] : [])].reverse();
-      const pick = layers.find(l => l.name === ui.folder) || layers[layers.length - 1] || null;
-      const H = 500, inner = H - 28, bend = 44;
-      // Thin layers get a minimum visible height so their labels stay readable.
-      const raw = layers.map(l => used > 0 ? l.size / used * inner : 0);
-      let heights = raw.slice();
-      const small = raw.filter(h => h < 24).length;
-      if (layers.length > 1 && small > 0) {
-        const bigSum = raw.filter(h => h >= 24).reduce((n, h) => n + h, 0);
-        const scale = bigSum > 0 ? Math.max(0, inner - small * 24) / bigSum : 0;
-        heights = raw.map(h => h < 24 ? 24 : h * scale);
-      }
-      let y = 14, paths = '', labels = '';
-      if (used > 0) layers.forEach((l, i) => {
-        const h = heights[i], y2 = y + h, n = layers.length, half = Math.floor(n / 2), light = i >= half, thin = h < 40,
-          mix = light ? 78 + 22 * (i - half + 1) / (n - half) : 20 + 28 * i / Math.max(1, half - 1); // skips mid tones, where no text colour is readable
-        paths += `<path style="fill:color-mix(in oklab, var(--acc) ${mix}%, var(--ground))" d="M0 ${y} C200 ${y - bend} 400 ${y + bend} 600 ${y} L600 ${y2} C400 ${y2 + bend} 200 ${y2 - bend} 0 ${y2} Z"/>`;
-        const spanStyle = thin ? ' style="top:0"' : '';
-        labels += `<button data-folder="${esc(l.name)}" data-id="${esc(l.id || '')}" data-dir="${l.is_dir ? '1' : ''}" aria-pressed="${l === pick}" class="${h > 90 ? 'wide' : ''}" style="top:${y / H * 100}%;height:${h / H * 100}%;color:${light ? 'var(--on)' : 'var(--ink)'}"><span${spanStyle}>${esc(l.name)}</span><span class="num"${spanStyle}>${size(l.size)}</span></button>`;
-        y = y2;
-      });
       const sub = usedDrive == null ? `Space used on drive ${driveLetter} is Unknown` : `${size(usedDrive)} of ${size(total)} used on drive ${driveLetter}`;
       const meta = [];
       if (k.scanStatus) meta.push(k.path);
@@ -180,14 +222,23 @@
         detail = `<div><h2>${esc(k.name || driveLetter)}</h2><span class="mut">${entries.length ? 'Sizes are Unknown for the items in this folder.' : 'Nothing found inside this folder.'}</span></div>`;
       } else {
         const inside = pick.items || [], pct = used > 0 ? Math.round(pick.size / used * 100) : null;
-        const body = pick.items
-          ? inside.slice(0, 5).map(f => `<div><div class="between" style="margin-bottom:8px"><span class="cut">${esc(f.name)}</span><span class="mut num">${size(f.size)}</span></div>${bar(f.size != null && pick.size > 0 ? f.size / pick.size * 100 : 0)}</div>`).join('') || '<span class="mut">Nothing found inside this folder.</span>'
-          : pick.is_dir ? '<span class="mut">Click this layer to see what is inside.</span>' : '<span class="mut">This is a file.</span>';
-        detail = `<div><h2>${esc(pick.name)}</h2><span class="mut">${size(pick.size)}, ${pct == null ? 'Unknown' : pct + '% of what is used'}</span></div>${body}`;
+        const scope = k.canBack ? 'of this folder' : 'of what is used';
+        let body;
+        if (pick.items) {
+          body = inside.slice(0, 5).map(f => `<div><div class="between" style="margin-bottom:8px"><span class="cut">${esc(f.name)}</span><span class="mut num" style="flex:none;white-space:nowrap">${size(f.size)}</span></div>${bar(f.size != null && pick.size > 0 ? f.size / pick.size * 100 : 0)}</div>`).join('') || '<span class="mut">Nothing found inside this folder.</span>';
+        } else if (pick.is_dir) {
+          const big = (D.biggestFiles && pick.id && D.biggestFiles[pick.id]) || [];
+          const bigRows = big.slice(0, 5).map(f => `<div><div class="between" style="margin-bottom:8px"><span class="cut">${esc(f.name)}</span><span class="mut num" style="flex:none;white-space:nowrap">${size(f.size)}</span></div>${bar(f.size != null && pick.size > 0 ? Math.min(100, f.size / pick.size * 100) : 0)}</div>`).join('');
+          body = '<span class="mut">Click this layer to see what is inside.</span>' +
+            `<div><div class="med" style="margin-bottom:14px">Biggest files</div>${bigRows || '<span class="mut small">No large files listed inside this folder.</span>'}</div>`;
+        } else {
+          body = '<span class="mut">This is a file.</span>';
+        }
+        detail = `<div><h2>${esc(pick.name)}</h2><span class="mut">${size(pick.size)}, ${pct == null ? 'Unknown' : pct + '% ' + scope}</span></div>${body}`;
       }
       return head(free == null ? 'Free space Unknown' : size(free) + ' free', sub, right) +
         (meta.length ? `<p class="small mut" style="margin:-20px 0 0">${esc(meta.join(' · '))}</p>` : '') +
-        `<div class="cols"><section class="strata" aria-label="What fills the drive"><svg viewBox="0 0 600 ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>${labels}</section>
+        `<div class="cols"><section class="strata" id="strata" aria-label="What fills the drive"></section>
         <section class="glass panel detail" aria-live="polite">${detail}</section></div>`;
     },
     apps() {
@@ -201,28 +252,13 @@
         `<div class="cols"><section class="glass panel applist" id="applist">${appListHtml(ui.appListScroll)}</section>${detail}</div>`;
     },
     history() {
-      const NAMES = { clean: 'Clean', purge: 'Project files', installer: 'Old installers', uninstall: 'Uninstall', optimize: 'Optimise' }, DAY = 864e5;
-      const S = (D.history.sessions || []).filter(s => s && typeof s.started_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s.started_at) && isFinite(Date.parse(s.started_at.slice(0, 10))));
-      if (!S.length) return states.empty();
-      const items = s => {
-        const a = s.actions; if (!a) return null;
-        const vals = [a.removed, a.recycled, a.uninstalled];
-        if (vals.some(v => v == null)) return null;
-        return vals.reduce((n, v) => n + v, 0);
-      };
-      const day = s => Date.parse(s.started_at.slice(0, 10));
-      const end = Date.parse(D.now) || Date.now();
-      const minDay = Math.min(...S.map(day));
-      const start = Math.max(end - 89 * DAY, minDay - 6 * DAY);
-      const days = Math.max(1, Math.round((end - start) / DAY) + 1);
-      const counts = S.map(items), known = counts.filter(v => v != null);
-      const max = Math.max(1, ...known);
-      const total = known.length === S.length ? sum(known, v => v) : null;
-      const byDay = {}; S.forEach(s => { const v = items(s); if (v == null) return; const i = Math.round((day(s) - start) / DAY); byDay[i] = (byDay[i] || 0) + v; });
-      let ticks = '', months = `<span>${new Date(start).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}</span>`;
-      for (let i = 0; i < days; i++) { const d = new Date(start + i * DAY); ticks += `<i class="${byDay[i] ? 'on' : ''}" ${byDay[i] ? `style="height:${Math.max(18, Math.min(150, byDay[i] / max * 150))}px"` : ''}></i>`; if (d.getUTCDate() === 1 && i > 8 && i < days - 6) months += `<span style="left:${i / Math.max(1, days - 1) * 100}%">${d.toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}</span>`; }
-      const rows = S.map(s => `<tr><td class="med">${new Date(day(s)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}</td><td class="mut" style="text-align:left">${esc(NAMES[s.command] || s.command)}</td><td class="mut num">${s.actions && s.actions.skipped != null ? s.actions.skipped : 'Unknown'}</td><td class="big num">${items(s) == null ? 'Unknown' : items(s)}</td></tr>`).join('');
-      return head(total == null ? 'Unknown items cleared' : `${total.toLocaleString('en-GB')} items cleared`, `${S.length} ${S.length === 1 ? 'cleanup' : 'cleanups'} since ${new Date(minDay).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}`) +
+      const NAMES = { clean: 'Clean', purge: 'Project files', installer: 'Old installers', uninstall: 'Uninstall', optimize: 'Optimise' };
+      const H = window.HistoryModel.summarize(D.history.sessions, D.now);
+      if (H.empty) return states.empty();
+      const ticks = H.ticks.map(t => `<i class="${t.on ? 'on' : ''}" ${t.on ? `style="height:${t.height}px"` : ''}></i>`).join('');
+      const months = H.months.map(m => `<span${m.left != null ? ` style="left:${m.left}%"` : ''}>${esc(m.label)}</span>`).join('');
+      const rows = H.rows.map(r => `<tr><td class="med">${new Date(r.dayMs).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}</td><td class="mut" style="text-align:left">${esc(NAMES[r.command] || r.command)}</td><td class="mut num">${r.skipped == null ? 'Unknown' : r.skipped}</td><td class="big num">${r.cleared == null ? 'Unknown' : r.cleared}</td></tr>`).join('');
+      return head(H.total == null ? 'Unknown items cleared' : `${H.total.toLocaleString('en-GB')} items cleared`, `${H.count} ${H.count === 1 ? 'cleanup' : 'cleanups'} since ${H.sinceMonth}`) +
         `<section><div class="ticks days" aria-hidden="true">${ticks}</div><div class="months mut" aria-hidden="true">${months}</div></section>
         <section class="glass panel table-panel"><table><thead><tr><th style="width:36%">Date</th><th style="width:32%;text-align:left">What ran</th><th>Skipped</th><th>Items cleared</th></tr></thead><tbody>${rows}</tbody></table></section>`;
     }
@@ -318,6 +354,7 @@
     if (i >= 0) $('.bubble').style.setProperty('--i', i);
     document.querySelectorAll('.menu button').forEach((b, n) => n === i ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
     mainEl.innerHTML = `<div class="screen ${animate ? 'enter' : ''}">${pickScreen()}</div>`;
+    if (ui.section === 'disk') renderStrata();
     Glass.attach(mainEl);
     if (ui.section === 'apps') { const al = $('.applist'); if (al && ui.appListScroll) al.scrollTop = ui.appListScroll; }
     if (mainScroll) mainEl.scrollTop = mainScroll;
@@ -332,6 +369,7 @@
           layers: [...document.querySelectorAll('.strata button')].map(b => { const r = b.getBoundingClientRect(); return `${b.textContent}|${b.dataset.id || ''}|${b.dataset.dir || ''}|${b.getAttribute('aria-pressed')}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}|${Math.round(r.height)}`; }),
           active: document.activeElement && (document.activeElement.id || document.activeElement.tagName),
           search: se ? se.value : null,
+          checks: [...document.querySelectorAll('input[data-clean]')].map(i => { const r = i.getBoundingClientRect(); return `${i.dataset.clean}:${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}`; }),
           list: al ? (() => { const rows = al.querySelectorAll('.app-row'), r = rows[0] && rows[0].getBoundingClientRect(); return { top: al.scrollTop, rows: rows.length, height: al.scrollHeight, client: al.clientHeight, first: r ? [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)] : null }; })() : null,
           mainScroll: m ? m.scrollTop : 0,
           text: m ? m.innerText : ''
@@ -363,6 +401,7 @@
       totalSize: v.totalSize ?? null, entries: v.entries || [], breadcrumb: v.breadcrumb || [], canBack: !!v.canBack
     };
     D.analyze = p.analyze || {};
+    D.biggestFiles = p.biggestFiles || {};
   }
 
   let statusTimer = null, statusInFlight = false;
@@ -603,6 +642,10 @@
       if (D.debug) jsLog('scroll', JSON.stringify({ top: el.scrollTop, rows: el.querySelectorAll('.app-row').length, height: el.scrollHeight, client: el.clientHeight, text: [...el.querySelectorAll('.app-row')].slice(0, 3).map(r => r.innerText.replace(/\n/g, ' ')) }));
     }
   }, true);
+
+  window.addEventListener('resize', () => {
+    if (ui.section === 'disk' && D.load.disk.state === 'ready' && D.disk.hasScan) renderStrata();
+  });
 
   setInterval(() => {
     document.querySelectorAll('[data-elapsed]').forEach(el => {

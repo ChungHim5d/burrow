@@ -55,6 +55,14 @@ func TestStatusConversionFromTestdata(t *testing.T) {
 			if len(p.Status.TopProcesses) == 0 {
 				t.Fatal("top_processes known but empty")
 			}
+			// Mole's cpu is a percentage of one logical processor (12.5 with
+			// logical_cpu 8 in the fixture): divide so it matches Task Manager.
+			if len(p.Status.TopProcesses) == 0 || p.Status.TopProcesses[0].CPU == nil {
+				t.Fatalf("first process CPU is Unknown: %+v", p.Status.TopProcesses)
+			}
+			if got, want := *p.Status.TopProcesses[0].CPU, 12.5/8.0; got != want {
+				t.Fatalf("process cpu = %v, want %v (raw divided by logical_cpu)", got, want)
+			}
 			for _, pr := range p.Status.TopProcesses {
 				if pr.Name == "" || pr.CPU == nil || pr.MemoryBytes == nil {
 					t.Fatalf("incomplete process %+v", pr)
@@ -222,5 +230,34 @@ func TestRecentGraphsCapped(t *testing.T) {
 	p2 := st.Payload()
 	if p2.Recent.CPU[0] == -1 {
 		t.Fatal("payload slices alias internal state")
+	}
+}
+
+func TestProcessCPUUnknownWithoutLogicalCPU(t *testing.T) {
+	samples := parseStatusFixture(t, "status.ndjson")
+	st := NewStatusState()
+	base := samples[1]
+	if !base.TopProcesses.OK {
+		t.Fatal("fixture sample 1 should have top_processes")
+	}
+	// Missing logical_cpu: process CPU must be Unknown (nil), not raw cpu.
+	missing := base
+	missing.CPU.Logical = mole.Opt[int]{}
+	st.Apply(missing)
+	p := st.Payload()
+	for _, pr := range p.Status.TopProcesses {
+		if pr.CPU != nil {
+			t.Fatalf("cpu = %v with missing logical_cpu, want Unknown", *pr.CPU)
+		}
+	}
+	// Zero logical_cpu is also unusable.
+	zero := base
+	zero.CPU.Logical = mole.Opt[int]{Value: 0, OK: true}
+	st.Apply(zero)
+	p = st.Payload()
+	for _, pr := range p.Status.TopProcesses {
+		if pr.CPU != nil {
+			t.Fatalf("cpu = %v with zero logical_cpu, want Unknown", *pr.CPU)
+		}
 	}
 }

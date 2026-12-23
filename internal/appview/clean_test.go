@@ -45,13 +45,37 @@ func TestConvertCleanTestdata(t *testing.T) {
 	if ue.Bytes == nil || ue.AtLeast {
 		t.Errorf("User essentials sizes are all known: %+v", ue)
 	}
-	// Developer tools has a single line with no size: Unknown, not zero.
+	if ue.Count == nil || *ue.Count != 7 || ue.CountAtLeast {
+		t.Errorf("User essentials item count = %+v, want 7 known", ue.Count)
+	}
+	// The two repeated "错误报告" lines are merged into one detail line with
+	// the combined size and count; the other two names stay separate.
+	if len(ue.Files) != 3 {
+		t.Fatalf("User essentials files = %d, want 3 merged lines: %+v", len(ue.Files), ue.Files)
+	}
+	var errReports *CleanFile
+	for i := range ue.Files {
+		if ue.Files[i].Name == "错误报告" {
+			errReports = &ue.Files[i]
+		}
+	}
+	if errReports == nil {
+		t.Fatalf("merged 错误报告 line missing: %+v", ue.Files)
+	}
+	if errReports.Count == nil || *errReports.Count != 2 || errReports.AtLeast || errReports.Bytes == nil {
+		t.Errorf("merged 错误报告 = %+v, want 2 items and a known combined size", errReports)
+	}
+	// Developer tools has a single line with no size or count: both stay
+	// Unknown (nil), never zero.
 	dev, ok := byName["Developer tools"]
 	if !ok {
 		t.Fatal("missing Developer tools section")
 	}
 	if dev.Bytes != nil || dev.AtLeast {
 		t.Errorf("Developer tools has nothing known and should be Unknown, got %+v", dev)
+	}
+	if dev.Count != nil || dev.CountAtLeast {
+		t.Errorf("Developer tools count should be Unknown, got %+v", dev.Count)
 	}
 	if dev.Note != sectionNotes["Developer tools"] {
 		t.Errorf("Developer tools note = %q", dev.Note)
@@ -139,5 +163,53 @@ func TestConvertCleanNoSections(t *testing.T) {
 	}
 	if p.HeadlineBytes != nil {
 		t.Fatal("headline must be nil when Potential space is absent")
+	}
+}
+
+func TestConvertCleanMergesRepeatedNamesWithTotals(t *testing.T) {
+	text := `User essentials
+   Error reports (1 item, 10.0MB dry)
+   Error reports (2 items, 5.0MB dry)
+   Temp files (3 items, 4.0MB dry)
+No counts
+   Known count (2 items, 1.0MB dry)
+   Unknown count
+`
+	sections := mole.ParseCleanSections(text)
+	p := ConvertClean(mole.CleanResult{Sections: sections})
+	if len(p.Items) != 2 {
+		t.Fatalf("items = %+v", p.Items)
+	}
+	ue := p.Items[0]
+	if len(ue.Files) != 2 {
+		t.Fatalf("merged files = %d, want 2: %+v", len(ue.Files), ue.Files)
+	}
+	er := ue.Files[0]
+	if er.Name != "Error reports" || er.Bytes == nil || *er.Bytes != 15*1024*1024 || er.AtLeast {
+		t.Errorf("merged Error reports = %+v", er)
+	}
+	if er.Count == nil || *er.Count != 3 || er.CountAtLeast {
+		t.Errorf("merged Error reports count = %+v (atLeast=%v), want 3", er.Count, er.CountAtLeast)
+	}
+	if ue.Bytes == nil || *ue.Bytes != 19*1024*1024 || ue.Count == nil || *ue.Count != 6 {
+		t.Errorf("section totals = %+v", ue)
+	}
+	nc := p.Items[1]
+	if len(nc.Files) != 2 {
+		t.Fatalf("no-count files = %d, want 2: %+v", len(nc.Files), nc.Files)
+	}
+	// Entirely unknown line: nothing known, not zero.
+	if nc.Files[1].Bytes != nil || nc.Files[1].Count != nil || nc.Files[1].AtLeast || nc.Files[1].CountAtLeast {
+		t.Errorf("unknown line = %+v, want all nil/false", nc.Files[1])
+	}
+	// Known sums are lower bounds because one line is unknown.
+	if nc.Bytes == nil || *nc.Bytes != 1*1024*1024 || !nc.AtLeast {
+		t.Errorf("section size = %+v atLeast=%v, want 1 MiB AtLeast", nc.Bytes, nc.AtLeast)
+	}
+	if nc.Count == nil || *nc.Count != 2 || !nc.CountAtLeast {
+		t.Errorf("section count = %+v atLeast=%v, want 2 AtLeast", nc.Count, nc.CountAtLeast)
+	}
+	if nc.Note != "2 items" {
+		t.Errorf("unknown section note = %q, want %q", nc.Note, "2 items")
 	}
 }

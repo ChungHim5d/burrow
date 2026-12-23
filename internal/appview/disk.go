@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,13 @@ type AnalyzeEntryView struct {
 	Size       *int64 `json:"size"`
 	IsDir      bool   `json:"is_dir"`
 	ScanStatus string `json:"scan_status"`
+}
+
+// LargeFileView is one of the folder's biggest files. The frontend receives
+// only the name and size, never a path.
+type LargeFileView struct {
+	Name string `json:"name"`
+	Size *int64 `json:"size"`
 }
 
 // AnalyzeView is the scanned folder shown by the frontend.
@@ -78,26 +86,31 @@ type DiskFolderView struct {
 }
 
 // DiskPayload is everything the Disk screen needs in one response.
+// BiggestFiles maps a folder entry id in the current view to up to five of the
+// large_files from that view that are inside that folder (resolved here so the
+// frontend never sends or filters by paths).
 type DiskPayload struct {
-	Drive   DriveView              `json:"drive"`
-	Scan    ScanStatusView         `json:"scan"`
-	View    DiskFolderView         `json:"view"`
-	Analyze map[string]AnalyzeView `json:"analyze"`
+	Drive        DriveView                  `json:"drive"`
+	Scan         ScanStatusView             `json:"scan"`
+	View         DiskFolderView             `json:"view"`
+	Analyze      map[string]AnalyzeView     `json:"analyze"`
+	BiggestFiles map[string][]LargeFileView `json:"biggestFiles"`
 }
 
 type diskNode struct {
-	id        string
-	name      string
-	path      string
-	isDir     bool
-	size      *int64
-	parent    *diskNode
-	children  []*diskNode
-	view      *AnalyzeView
-	scannedAt int64
-	scanState string
-	partial   bool
-	unscanned *int64
+	id         string
+	name       string
+	path       string
+	isDir      bool
+	size       *int64
+	parent     *diskNode
+	children   []*diskNode
+	view       *AnalyzeView
+	largeFiles []mole.LargeFile
+	scannedAt  int64
+	scanState  string
+	partial    bool
+	unscanned  *int64
 }
 
 // DiskSession owns the disk scan and its drill-down tree. Scan jobs run in
@@ -342,6 +355,10 @@ func (s *DiskSession) attachLocked(target *diskNode, res mole.AnalyzeResult, sca
 		v := res.TotalSize.Value
 		total = &v
 	}
+	target.largeFiles = nil
+	if res.LargeFiles.OK {
+		target.largeFiles = append([]mole.LargeFile{}, res.LargeFiles.Value...)
+	}
 	target.view = &AnalyzeView{ScanStatus: scanState, Path: target.path, Entries: entries, TotalSize: total}
 	target.scannedAt = scannedAt
 	target.scanState = scanState
@@ -420,6 +437,7 @@ func (s *DiskSession) Payload() DiskPayload {
 		Breadcrumb: crumbsFor(cur),
 	}
 	analyze := map[string]AnalyzeView{}
+	biggest := map[string][]LargeFileView{}
 	if cur.view != nil {
 		view.HasScan = true
 		view.Entries = cur.view.Entries
@@ -428,8 +446,88 @@ func (s *DiskSession) Payload() DiskPayload {
 			view.Entries = []AnalyzeEntryView{}
 		}
 		analyze[cur.path] = *cur.view
+		for _, child := range cur.children {
+			if !child.isDir {
+				continue
+			}
+			biggest[child.id] = TopLargeFiles(cur.largeFiles, child.path, 5)
+		}
 	}
-	return DiskPayload{Drive: drive, Scan: scan, View: view, Analyze: analyze}
+	return DiskPayload{Drive: drive, Scan: scan, View: view, Analyze: analyze, BiggestFiles: biggest}
+}
+
+// TopLargeFiles returns up to limit of Mole's large_files whose paths are
+// inside folderPath, largest first. Files outside the folder are ignored.
+func TopLargeFiles(files []mole.LargeFile, folderPath string, limit int) []LargeFileView {
+	out := []LargeFileView{}
+	if limit <= 0 {
+		return out
+	}
+	type item struct {
+		view  LargeFileView
+		bytes int64
+		has   bool
+	}
+	items := make([]item, 0, len(files))
+	for _, f := range files {
+		if !f.Path.OK || !PathInsideFolder(f.Path.Value, folderPath) {
+			continue
+		}
+		name := mole.Unknown
+		if f.Name.OK && f.Name.Value != "" {
+			name = f.Name.Value
+		}
+		v := LargeFileView{Name: name}
+		it := item{view: v}
+		if f.Size.OK {
+			s := f.Size.Value
+			v.Size = &s
+			it.view = v
+			it.bytes = s
+			it.has = true
+		}
+		items = append(items, it)
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].has != items[j].has {
+			return items[i].has
+		}
+		if items[i].bytes != items[j].bytes {
+			return items[i].bytes > items[j].bytes
+		}
+		return items[i].view.Name < items[j].view.Name
+	})
+	for i := 0; i < len(items) && i < limit; i++ {
+		out = append(out, items[i].view)
+	}
+	return out
+}
+
+// PathInsideFolder reports whether filePath is a descendant of folderPath.
+// Windows paths are compared case-insensitively and either slash is accepted.
+func PathInsideFolder(filePath, folderPath string) bool {
+	file := normalizePath(filePath)
+	folder := normalizePath(folderPath)
+	if file == "" || folder == "" {
+		return false
+	}
+	if strings.HasSuffix(folder, "/") {
+		folder = strings.TrimSuffix(folder, "/")
+	}
+	if file == folder {
+		return false
+	}
+	return strings.HasPrefix(file, folder+"/")
+}
+
+func normalizePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = strings.ReplaceAll(p, `\`, "/")
+	p = strings.ToLower(p)
+	return p
 }
 
 func (s *DiskSession) driveViewLocked() DriveView {

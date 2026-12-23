@@ -3,6 +3,7 @@ package appview
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -464,5 +465,176 @@ func TestJoinPath(t *testing.T) {
 	}
 	if got := joinPath("", "x"); got != "x" {
 		t.Errorf("joinPath empty = %q", got)
+	}
+}
+
+func TestPathInsideFolder(t *testing.T) {
+	cases := []struct {
+		file, folder string
+		want         bool
+	}{
+		{`C:\Data\Users\a.txt`, `C:\Data\Users`, true},
+		{`C:\Data\Users\Sub\a.txt`, `C:\Data\Users`, true},
+		{`c:\data\users\A.TXT`, `C:\Data\Users`, true},
+		{`C:/Data/Users/a.txt`, `C:\Data\Users`, true},
+		{`C:\Data\Users2\a.txt`, `C:\Data\Users`, false},
+		{`C:\Data\Users`, `C:\Data\Users`, false},
+		{`C:\Data\Users`, `C:\Data\Users\`, false},
+		{`C:\Data\UsersExtra\a.txt`, `C:\Data\Users\`, false},
+		{`C:\Other\a.txt`, `C:\Data\Users`, false},
+		{``, `C:\Data\Users`, false},
+		{`C:\Data\a.txt`, ``, false},
+	}
+	for _, c := range cases {
+		if got := PathInsideFolder(c.file, c.folder); got != c.want {
+			t.Errorf("PathInsideFolder(%q, %q) = %v, want %v", c.file, c.folder, got, c.want)
+		}
+	}
+}
+
+func sized(name, path string, size int64) mole.AnalyzeEntry {
+	return mole.AnalyzeEntry{
+		Name:  mole.Opt[string]{Value: name, OK: true},
+		Path:  mole.Opt[string]{Value: path, OK: true},
+		Size:  mole.Opt[int64]{Value: size, OK: true},
+		IsDir: mole.Opt[bool]{Value: true, OK: true},
+	}
+}
+
+func large(name, path string, size *int64) mole.LargeFile {
+	lf := mole.LargeFile{
+		Name: mole.Opt[string]{Value: name, OK: true},
+		Path: mole.Opt[string]{Value: path, OK: true},
+	}
+	if size != nil {
+		lf.Size = mole.Opt[int64]{Value: *size, OK: true}
+	}
+	return lf
+}
+
+func TestDiskBiggestFilesInsideSelectedFolder(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	root := mole.AnalyzeResult{
+		ScanStatus: mole.Opt[string]{Value: mole.ScanPartial, OK: true},
+		Path:       mole.Opt[string]{Value: `C:\Data`, OK: true},
+		TotalSize:  mole.Opt[int64]{Value: 1_000_000, OK: true},
+		Entries: mole.Opt[[]mole.AnalyzeEntry]{OK: true, Value: []mole.AnalyzeEntry{
+			sized("Users", `C:\Data\Users`, 400_000),
+			sized("Users2", `C:\Data\Users2`, 300_000),
+			sized("Programs", `C:\Data\Programs`, 200_000),
+		}},
+		LargeFiles: mole.Opt[[]mole.LargeFile]{OK: true, Value: []mole.LargeFile{
+			large("u3.bin", `C:\Data\Users\u3.bin`, n(60)),
+			large("u2.bin", `C:\Data\Users\u2.bin`, n(70)),
+			large("u6.bin", `C:\Data\Users\u6.bin`, n(30)),
+			large("u1.bin", `C:\Data\Users\u1.bin`, n(100)),
+			large("u5.bin", `C:\Data\Users\u5.bin`, n(40)),
+			large("u4.bin", `C:\Data\Users\u4.bin`, n(50)),
+			// Prefix trap: Users2 is not inside Users.
+			large("other.bin", `C:\Data\Users2\other.bin`, n(500)),
+			large("outside.bin", `C:\Data\outside.bin`, n(900)),
+			large("p.bin", `C:\Data\Programs\p.bin`, n(200)),
+			large("unknown.bin", `C:\Data\Programs\unknown.bin`, nil),
+		}},
+	}
+	childScan := mole.AnalyzeResult{
+		ScanStatus: mole.Opt[string]{Value: mole.ScanComplete, OK: true},
+		Path:       mole.Opt[string]{Value: `C:\Data\Users`, OK: true},
+		TotalSize:  mole.Opt[int64]{Value: 400_000, OK: true},
+		Entries: mole.Opt[[]mole.AnalyzeEntry]{OK: true, Value: []mole.AnalyzeEntry{
+			sized("AppData", `C:\Data\Users\AppData`, 250_000),
+		}},
+		LargeFiles: mole.Opt[[]mole.LargeFile]{OK: true, Value: []mole.LargeFile{
+			large("inner-big.log", `C:\Data\Users\AppData\inner-big.log`, n(80)),
+			large("inner-small.log", `C:\Data\Users\AppData\inner-small.log`, n(20)),
+			large("sibling.log", `C:\Data\Users\sibling.log`, n(300)),
+		}},
+	}
+	s := NewDiskSession(`C:\Data`, func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
+		if path == `C:\Data\Users` {
+			return childScan, nil
+		}
+		if path == `C:\Data` {
+			return root, nil
+		}
+		return root, nil
+	}, fakeDrive(2_000_000, 1_000_000))
+	defer s.Close()
+	_ = s.StartScan()
+	p := waitIdle(t, s)
+
+	ids := map[string]string{}
+	for _, e := range p.View.Entries {
+		ids[e.Name] = e.ID
+	}
+	usersFiles := p.BiggestFiles[ids["Users"]]
+	if len(usersFiles) != 5 {
+		t.Fatalf("Users biggest files = %d, want 5: %+v", len(usersFiles), usersFiles)
+	}
+	wantNames := []string{"u1.bin", "u2.bin", "u3.bin", "u4.bin", "u5.bin"}
+	for i, w := range wantNames {
+		if usersFiles[i].Name != w {
+			t.Errorf("Users file %d = %q, want %q (largest first, max 5, only inside Users)", i, usersFiles[i].Name, w)
+		}
+		if usersFiles[i].Size == nil {
+			t.Errorf("Users file %d has no size", i)
+		}
+	}
+	for _, f := range usersFiles {
+		if f.Name == "u6.bin" || f.Name == "other.bin" || f.Name == "outside.bin" || f.Name == "p.bin" {
+			t.Errorf("file outside/over limit leaked into Users: %+v", f)
+		}
+	}
+	// Programs: known file first, then the unknown-size file (kept as Unknown).
+	progFiles := p.BiggestFiles[ids["Programs"]]
+	if len(progFiles) != 2 || progFiles[0].Name != "p.bin" || progFiles[1].Name != "unknown.bin" || progFiles[1].Size != nil {
+		t.Fatalf("Programs biggest files = %+v", progFiles)
+	}
+	if progFiles[0].Size == nil || *progFiles[0].Size != 200 {
+		t.Fatalf("Programs p.bin size = %v", progFiles[0].Size)
+	}
+	// The payload only carries names and sizes, never paths.
+	for _, list := range p.BiggestFiles {
+		for _, f := range list {
+			if strings.Contains(f.Name, `\`) {
+				t.Errorf("name looks like a path: %q", f.Name)
+			}
+		}
+	}
+
+	// Drill into Users: its own scan supplies the big files for AppData.
+	if err := s.Drill(ids["Users"]); err != nil {
+		t.Fatal(err)
+	}
+	p = waitIdle(t, s)
+	appDataID := ""
+	for _, e := range p.View.Entries {
+		if e.Name == "AppData" {
+			appDataID = e.ID
+		}
+	}
+	appFiles := p.BiggestFiles[appDataID]
+	if len(appFiles) != 2 || appFiles[0].Name != "inner-big.log" || appFiles[1].Name != "inner-small.log" {
+		t.Fatalf("AppData biggest files = %+v", appFiles)
+	}
+	for _, f := range appFiles {
+		if f.Name == "sibling.log" {
+			t.Error("sibling file outside AppData should not be listed")
+		}
+	}
+}
+
+func TestTopLargeFilesLimit(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	files := []mole.LargeFile{
+		large("a", `C:\X\a`, n(1)),
+		large("b", `C:\X\b`, n(2)),
+	}
+	if got := TopLargeFiles(files, `C:\X`, 0); len(got) != 0 {
+		t.Fatalf("limit 0 returned %+v", got)
+	}
+	got := TopLargeFiles(files, `C:\X`, 1)
+	if len(got) != 1 || got[0].Name != "b" {
+		t.Fatalf("limit 1 = %+v", got)
 	}
 }

@@ -243,15 +243,23 @@ func convertStatus(st mole.Status, net []NetworkView) StatusView {
 	}
 
 	if st.TopProcesses.OK {
+		// Mole reports top_processes[].cpu as a percentage of one logical
+		// processor. Divide by logical_cpu so the screen matches Task Manager;
+		// without logical_cpu the percentage is Unknown rather than a guess.
+		logical := 0
+		if st.CPU.Logical.OK && st.CPU.Logical.Value > 0 {
+			logical = st.CPU.Logical.Value
+		}
 		procs := make([]ProcessView, 0, len(st.TopProcesses.Value))
 		for _, p := range st.TopProcesses.Value {
 			name := mole.Unknown
 			if p.Name.OK && strings.TrimSpace(p.Name.Value) != "" {
 				name = p.Name.Value
 			}
-			pv := ProcessView{
-				Name: name,
-				CPU:  optFloat(p.CPU),
+			pv := ProcessView{Name: name}
+			if logical > 0 && p.CPU.OK && finite(p.CPU.Value) {
+				normalized := p.CPU.Value / float64(logical)
+				pv.CPU = &normalized
 			}
 			if p.MemoryBytes.OK {
 				m := p.MemoryBytes.Value
