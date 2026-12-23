@@ -201,7 +201,7 @@ func (c *Checker) Check(ctx context.Context, installedText string, force bool) (
 	if have, ok := ParseInstalled(installedText); ok {
 		installed = have.String()
 	}
-	st = storedState{LastChecked: now, Available: v.String(), Installed: installed, Notes: rel.Body}
+	st = storedState{LastChecked: now, Available: v.String(), Installed: installed, Notes: SanitizeNotes(rel.Body)}
 	c.saveState(st)
 	return noticeFor(installedText, st.Available, st.Notes), nil
 }

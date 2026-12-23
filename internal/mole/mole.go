@@ -27,7 +27,9 @@ var ErrTimeout = errors.New("mole: command timed out")
 const (
 	DefaultVersionTimeout = 15 * time.Second
 	DefaultHistoryTimeout = 30 * time.Second
-	DefaultListTimeout    = 60 * time.Second
+	// DefaultListTimeout allows mo uninstall --list up to 3 minutes on a
+	// busy PC; the Apps screen can still be cancelled sooner.
+	DefaultListTimeout    = 3 * time.Minute
 	DefaultAnalyzeTimeout = 5 * time.Minute
 	DefaultCleanTimeout   = 5 * time.Minute
 	DefaultStatusInterval = 2 * time.Second

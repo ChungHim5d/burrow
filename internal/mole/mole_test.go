@@ -388,6 +388,9 @@ func TestAnalyzeErrors(t *testing.T) {
 }
 
 func TestUninstallList(t *testing.T) {
+	if DefaultListTimeout != 3*time.Minute {
+		t.Fatalf("DefaultListTimeout = %s, want 3m", DefaultListTimeout)
+	}
 	list, err := fakeClient(t, "uninstall").UninstallList(context.Background())
 	if err != nil {
 		t.Fatalf("UninstallList: %v", err)
@@ -902,6 +905,14 @@ func TestTimeout(t *testing.T) {
 	_, err = c.Analyze(context.Background(), `C:\`)
 	if !errors.Is(err, ErrTimeout) {
 		t.Fatalf("Analyze err = %v, want ErrTimeout", err)
+	}
+	start = time.Now()
+	_, err = c.UninstallList(context.Background())
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("UninstallList err = %v, want ErrTimeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > 6*time.Second {
+		t.Fatalf("UninstallList timeout took %s", elapsed)
 	}
 }
 

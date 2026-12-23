@@ -37,9 +37,10 @@ Unicode true
 !endif
 !define WAILS_INSTALL_SCOPE "user"
 ####
-## Include the wails tools
+## Include the wails tools and Burrow's install-folder helpers
 ####
 !include "wails_tools.nsh"
+!include "burrow_uninstall.nsh"
 
 # The version information for this two must consist of 4 parts
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
@@ -65,6 +66,7 @@ ManifestDPIAware true
 
 !insertmacro MUI_PAGE_WELCOME # Welcome to the installer page.
 # !insertmacro MUI_PAGE_LICENSE "resources\eula.txt" # Adds a EULA page to the installer
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE NormalizeDirLeave
 !insertmacro MUI_PAGE_DIRECTORY # In which folder install page.
 !insertmacro MUI_PAGE_INSTFILES # Installing page.
 !insertmacro MUI_PAGE_FINISH # Finished installation page.
@@ -86,8 +88,16 @@ Function .onInit
    !insertmacro wails.checkArchitecture
 FunctionEnd
 
+; Runs when the user leaves the folder page: appends \Burrow when needed.
+Function NormalizeDirLeave
+   !insertmacro burrow.normalizeInstallDir
+FunctionEnd
+
 Section
     !insertmacro wails.setShellContext
+
+    ; Also normalise for silent installs, which skip the folder page.
+    !insertmacro burrow.normalizeInstallDir
 
     !insertmacro wails.webview2runtime
 
@@ -106,14 +116,13 @@ SectionEnd
 Section "uninstall"
     !insertmacro wails.setShellContext
 
-    ; Burrow only removes its own files, its own Start Menu shortcut and its
-    ; own HKCU uninstall key. Mole and its settings are never touched.
+    ; Burrow removes only the files it installed, its own Start Menu shortcut
+    ; and its own HKCU uninstall key. Mole and its settings are never touched.
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
 
-    RMDir /r "$INSTDIR"
-
-    !insertmacro wails.unassociateFiles
-    !insertmacro wails.unassociateCustomProtocols
-
+    ; Explicit files: Burrow.exe (macro) and uninstall.exe + the HKCU uninstall
+    ; key (wails.deleteUninstaller). No other files or folders are removed.
+    !insertmacro burrow.deleteAppFiles
     !insertmacro wails.deleteUninstaller
+    !insertmacro burrow.removeEmptyInstallDir
 SectionEnd

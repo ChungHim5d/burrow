@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"Burrow/internal/appview"
+	"Burrow/internal/mole"
 	"Burrow/internal/update"
 )
 
@@ -34,10 +37,27 @@ func TestOpenAppFolderResolvesPathFromStoredApps(t *testing.T) {
 	a := NewApp()
 	defer a.stopAll()
 	dir := t.TempDir()
-	path := dir
-	a.apps = []appview.AppView{
-		{ID: "registry:demo", Name: "Demo", Path: &path, HasFolder: true},
-		{ID: "registry:nofolder", Name: "No folder", HasFolder: false},
+	entry := func(id, name string, path *string) mole.UninstallEntry {
+		e := mole.UninstallEntry{
+			Name:   mole.Opt[string]{Value: name, OK: true},
+			ID:     mole.Opt[string]{Value: id, OK: true},
+			Source: mole.Opt[string]{Value: "Registry", OK: true},
+		}
+		if path != nil {
+			e.Path = mole.Opt[string]{Value: *path, OK: true}
+		}
+		return e
+	}
+	a.appsSession = appview.NewAppsSession("", func(context.Context) ([]mole.UninstallEntry, error) {
+		return []mole.UninstallEntry{entry("registry:demo", "Demo", &dir), entry("registry:nofolder", "No folder", nil)}, nil
+	})
+	a.appsSession.Start(a.rootCtx)
+	deadline := time.Now().Add(2 * time.Second)
+	for a.appsSession.Payload().Scanning && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.appsSession.Payload().HasList {
+		t.Fatalf("apps list did not load: %+v", a.appsSession.Payload())
 	}
 	var opened []string
 	a.openFolder = func(p string) error { opened = append(opened, p); return nil }

@@ -50,13 +50,6 @@ type CleanResponse struct {
 	Places        int                 `json:"places"`
 }
 
-// AppsResponse is the installed app list returned by LoadApps.
-type AppsResponse struct {
-	State string            `json:"state"`
-	Error string            `json:"error"`
-	Apps  []appview.AppView `json:"apps"`
-}
-
 // HistoryResponse is the cleanup history returned by LoadHistory.
 type HistoryResponse struct {
 	State    string                   `json:"state"`
@@ -76,10 +69,9 @@ type App struct {
 
 	watchOnce sync.Once
 
-	cleanMu   sync.Mutex
-	appsMu    sync.Mutex
-	apps      []appview.AppView
-	historyMu sync.Mutex
+	cleanMu     sync.Mutex
+	appsSession *appview.AppsSession
+	historyMu   sync.Mutex
 
 	// openFolder opens a checked folder; replaceable in tests.
 	openFolder func(path string) error
@@ -127,6 +119,11 @@ func NewApp() *App {
 	a.moVersionFn = client.Version
 	a.updateChecksFn = a.validateAfterUpdate
 	a.updateStopFn = a.stopForUpdate
+	a.appsSession = appview.NewAppsSession(appview.AppsCachePath(),
+		func(ctx context.Context) ([]mole.UninstallEntry, error) {
+			return client.UninstallList(ctx)
+		},
+	)
 	a.disk = appview.NewDiskSession(driveRoot,
 		func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
 			return client.Analyze(ctx, path)
@@ -162,6 +159,9 @@ func (a *App) stopAll() {
 	}
 	if a.disk != nil {
 		a.disk.Close()
+	}
+	if a.appsSession != nil {
+		a.appsSession.Close()
 	}
 	if a.client != nil {
 		a.client.KillAll()

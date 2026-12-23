@@ -29,30 +29,30 @@ func (a *App) LoadClean() CleanResponse {
 	}
 }
 
-// LoadApps runs mo uninstall --list (read-only) and keeps the list so
-// "Open folder" can resolve an app id to its path.
-func (a *App) LoadApps() AppsResponse {
-	a.appsMu.Lock()
-	defer a.appsMu.Unlock()
-	empty := []appview.AppView{}
-	if a.rootCtx.Err() != nil {
-		return AppsResponse{State: "error", Error: "Burrow is closing.", Apps: empty}
-	}
-	entries, err := a.client.UninstallList(a.rootCtx)
-	if err != nil {
-		return AppsResponse{State: stateFor(err), Error: err.Error(), Apps: empty}
-	}
-	p := appview.ConvertApps(entries)
-	a.apps = p.Apps
-	return AppsResponse{State: "ready", Apps: p.Apps}
+// LoadApps starts mo uninstall --list (read-only, up to 3 minutes) in the
+// background and returns the current state immediately. Any saved list is
+// included so the Apps screen can keep showing it while the new scan runs.
+func (a *App) LoadApps() appview.AppsStateView {
+	a.appsSession.Start(a.rootCtx)
+	return a.appsSession.Payload()
+}
+
+// GetApps returns the current Apps scan state and list for polling.
+func (a *App) GetApps() appview.AppsStateView {
+	return a.appsSession.Payload()
+}
+
+// CancelApps cancels the running mo uninstall --list process and keeps any
+// list already shown.
+func (a *App) CancelApps() appview.AppsStateView {
+	a.appsSession.Cancel()
+	return a.appsSession.Payload()
 }
 
 // OpenAppFolder takes only an app id. The path comes from the last list
 // Burrow loaded; it is checked on disk before Explorer is started.
 func (a *App) OpenAppFolder(id string) error {
-	a.appsMu.Lock()
-	apps := append([]appview.AppView{}, a.apps...)
-	a.appsMu.Unlock()
+	apps := a.appsSession.Apps()
 	open := a.openFolder
 	if open == nil {
 		open = launchExplorer

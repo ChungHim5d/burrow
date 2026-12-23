@@ -27,6 +27,7 @@
       totalSize: null, entries: [], breadcrumb: [], canBack: false
     },
     analyze: {}, biggestFiles: {}, apps: [], history: { sessions: [] }, debug: false,
+    appsScan: { scanning: false, startedAt: 0, error: '', missing: false, cancelled: false, hasList: false, scannedAt: 0, fromCache: false },
     load: {
       status: { state: 'idle', error: '' }, clean: { state: 'idle', error: '' }, disk: { state: 'idle', error: '' },
       apps: { state: 'idle', error: '' }, history: { state: 'idle', error: '' }
@@ -225,13 +226,22 @@
         <section class="glass panel detail" aria-live="polite">${detail}</section></div>`;
     },
     apps() {
+      const sc = D.appsScan || {};
       const list = sortedApps(), max = (list[0] && list[0].size_bytes) || 1, pick = list.find(a => a.id === ui.app) || list[0] || null;
       const detail = !pick ? '<section class="detail" style="padding:20px 0 0" aria-live="polite"><span class="mut">No app selected.</span></section>' : (() => {
         const rows = [['Publisher', pick.publisher], ['Version', pick.version], ['Folder', pick.path]].map(([k, v]) => `<div class="between"><dt class="mut">${k}</dt><dd class="cut" title="${esc(v || '')}">${esc(v || 'Unknown')}</dd></div>`).join('');
         const err = ui.appError ? `<p class="small mut" style="margin:14px 0 0">${esc(ui.appError)}</p>` : '';
         return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><h2>${esc(pick.name)}</h2><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}${err}</div></section>`;
       })();
-      return head(`${list.length} apps installed`, 'Largest first. Choose one to see the details.', `<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label>`) +
+      const notes = [];
+      if (!sc.scanning && sc.cancelled) notes.push('Listing cancelled.');
+      if (sc.hasList && sc.scannedAt) {
+        notes.push(sc.scanning || sc.fromCache ? `Showing the last saved list from ${fmtWhen(sc.scannedAt)}.` : `Scanned ${fmtWhen(sc.scannedAt)}.`);
+      }
+      const sub = 'Largest first. Choose one to see the details.' + (notes.length ? ' ' + notes.join(' ') : '');
+      const controls = sc.scanning ? elapsed(sc.startedAt) + btn('Cancel', 'cancel-apps', '', false, 'cancel-apps') : (sc.cancelled ? btn('Scan again', 'retry') : '');
+      const right = `<div style="display:flex;align-items:center;gap:12px">${controls}<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label></div>`;
+      return head(`${list.length} apps installed`, sub, right) +
         `<div class="cols"><section class="glass panel list-frame"><div class="applist" id="applist">${appListHtml(ui.appListScroll)}</div></section>${detail}</div>`;
     },
     history() {
@@ -261,7 +271,10 @@
     if (section === 'status') return states.loading('Checking your PC', 'Reading a first sample from Mole.');
     if (section === 'clean') return states.loading('Checking what can be cleaned', 'Mole is doing a dry run. Nothing is removed.');
     if (section === 'disk') return states.loading('Checking drive C', 'Reading free space from Windows.');
-    if (section === 'apps') return states.loading('Reading installed apps', 'Mole is listing apps and their sizes.');
+    if (section === 'apps') {
+      const sc = D.appsScan || {};
+      return `<div class="state"><h2>Reading installed apps</h2><span class="mut">Mole is listing apps and their sizes. This can take a few minutes.</span>${sc.scanning ? elapsed(sc.startedAt) + btn('Cancel', 'cancel-apps', '', false, 'cancel-apps') : ''}</div>`;
+    }
     return states.loading('Loading history', 'Reading past Mole runs.');
   }
 
@@ -276,6 +289,9 @@
     if (sec === 'disk') return diskScreen();
     if (L.state === 'missing') return states.missing();
     if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
+    if (L.state === 'cancelled') {
+      if (sec === 'apps') return `<div class="state"><h2>Listing cancelled</h2><span class="mut">No app list was saved yet.</span>${btn('Try again', 'retry', 'main')}</div>`;
+    }
     if (L.state === 'loading' || L.state === 'idle') return loadingFor(sec);
     if (L.state === 'empty') {
       if (sec === 'clean') return states.empty('Nothing to tidy', 'Mole found nothing in its dry run.');
@@ -351,6 +367,7 @@
         const m = document.querySelector('main'), al = document.getElementById('applist'), se = document.getElementById('search');
         jsLog('screen', ui.section + ' ' + JSON.stringify({
           state: D.load[ui.section].state, busy: D.disk.scanning, kind: D.disk.kind,
+          appsScan: D.appsScan,
           buttons: [...document.querySelectorAll('main button[data-do]')].map(b => { const r = b.getBoundingClientRect(); return `${b.dataset.do}:${b.disabled ? 'off' : 'on'}:${b.textContent}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}`; }),
           layers: [...document.querySelectorAll('.strata button')].map(b => { const r = b.getBoundingClientRect(); return `${b.textContent}|${b.dataset.id || ''}|${b.dataset.dir || ''}|${b.getAttribute('aria-pressed')}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}|${Math.round(r.height)}`; }),
           active: document.activeElement && (document.activeElement.id || document.activeElement.tagName),
@@ -435,21 +452,58 @@
     if (ui.section === 'clean') draw();
   }
 
+  function applyApps(p) {
+    if (!p) return;
+    D.appsScan = {
+      scanning: !!p.scanning, startedAt: p.startedAt || 0, error: p.error || '', missing: !!p.missing,
+      cancelled: !!p.cancelled, hasList: !!p.hasList, scannedAt: p.scannedAt || 0, fromCache: !!p.fromCache
+    };
+    D.apps = p.apps || [];
+    if (p.missing) D.load.apps = { state: 'missing', error: '' };
+    else if (p.error && !p.scanning) D.load.apps = { state: 'error', error: p.error };
+    else if (p.scanning) D.load.apps = { state: p.hasList ? 'ready' : 'loading', error: '' };
+    else if (p.cancelled) D.load.apps = { state: p.hasList ? 'ready' : 'cancelled', error: '' };
+    else if (p.hasList) D.load.apps = { state: D.apps.length ? 'ready' : 'empty', error: '' };
+    else D.load.apps = { state: 'empty', error: '' };
+    if (D.load.apps.state === 'ready' && !D.apps.some(a => a.id === ui.app)) {
+      ui.app = D.apps.length ? D.apps[0].id : null;
+    }
+  }
+
+  let appsPollActive = false;
+  async function pollAppsUntilDone() {
+    if (appsPollActive) return;
+    appsPollActive = true;
+    try {
+      while (D.appsScan.scanning) {
+        await sleep(400);
+        let p;
+        try { p = await call('GetApps'); } catch (e) { break; }
+        applyApps(p);
+        if (ui.section === 'apps') draw(false);
+      }
+    } finally { appsPollActive = false; }
+    if (ui.section === 'apps') draw();
+  }
+
   async function loadApps() {
     D.load.apps = { state: 'loading', error: '' };
+    ui.appError = ''; ui.appListScroll = 0;
     draw(true);
     try {
-      const r = await call('LoadApps');
-      if (r.state === 'missing') D.load.apps = { state: 'missing', error: '' };
-      else if (r.state === 'error') D.load.apps = { state: 'error', error: r.error || 'Mole returned something Burrow could not read.' };
-      else {
-        D.apps = r.apps || [];
-        ui.appError = ''; ui.appListScroll = 0;
-        if (!D.apps.some(a => a.id === ui.app)) ui.app = D.apps.length ? D.apps[0].id : null;
-        D.load.apps = { state: D.apps.length ? 'ready' : 'empty', error: '' };
-      }
+      const p = await call('LoadApps');
+      applyApps(p);
     } catch (e) { D.load.apps = { state: 'error', error: errText(e) }; }
     if (ui.section === 'apps') draw();
+    if (D.appsScan.scanning) pollAppsUntilDone();
+  }
+
+  async function cancelApps() {
+    try {
+      const p = await call('CancelApps');
+      applyApps(p);
+      if (ui.section === 'apps') draw();
+    } catch (e) { /* next poll picks up the cancelled state */ }
   }
 
   async function loadHistory() {
@@ -564,6 +618,7 @@
     if (section === 'history' && D.load.history.state === 'idle') { loadHistory(); return; }
     draw(true);
     if (section === 'disk' && D.disk.scanning) pollDiskUntilDone();
+    if (section === 'apps' && D.appsScan.scanning) pollAppsUntilDone();
   }
 
   function retrySection() {
@@ -665,6 +720,7 @@
     else if (d.do === 'run-update') runUpdate();
     else if (d.do === 'scan') startScan();
     else if (d.do === 'cancel') cancelScan();
+    else if (d.do === 'cancel-apps') cancelApps();
     else if (d.do === 'back') diskBack();
     else if (d.do === 'open') openFolder();
     else if (d.do === 'retry') retrySection();
