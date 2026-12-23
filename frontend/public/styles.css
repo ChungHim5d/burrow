@@ -95,11 +95,12 @@ h2 { margin: 0; font-size: 26px; line-height: 1.15; font-weight: 400; letter-spa
 .bubble { position: absolute; left: 0; right: 0; top: 0; height: 46px; border-radius: 23px; --frost: 3px; --glass-a: .38; transform: translateY(calc(var(--i) * 46px)); transition: transform .5s cubic-bezier(.3,1.35,.45,1); }
 .update { margin-top: auto; padding-left: 18px; } .update button { display: block; min-height: 40px; padding: 0; border: 0; background: none; font-weight: 500; color: var(--acc); }
 main { overflow: auto; padding: 84px 72px 44px 28px; scrollbar-width: thin; }
-.screen { max-width: 1560px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; gap: 34px; }
+.screen { max-width: 1560px; margin: 0 auto; min-height: 100%; height: 100%; display: flex; flex-direction: column; gap: 34px; }
+.screen > :not(.cols) { flex-shrink: 0; }
 .enter { animation: enter .45s cubic-bezier(.2,.8,.2,1); } @keyframes enter { from { transform: translateY(10px); opacity: .0; } }
 .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px; }
 .head p { margin: 12px 0 0; font-size: 17px; color: var(--mut); }
-.cols { flex: 1; min-height: 0; max-height: 860px; display: grid; grid-template-columns: minmax(0, 1fr) 312px; gap: 28px; }
+.cols { flex: 1; min-height: 0; max-height: 860px; display: grid; grid-template-columns: minmax(0, 1fr) 312px; grid-template-rows: minmax(0, 1fr); gap: 28px; }
 
 /* ---------- 6. SCREENS ---------- */
 .ticks { display: flex; align-items: flex-end; justify-content: space-between; }
@@ -121,7 +122,7 @@ thead th { padding-bottom: 12px; font-size: 13px; color: var(--mut); } tr > :fir
 .strata button { position: absolute; left: 0; width: 100%; padding: 0 28px; border: 0; background: none; display: flex; align-items: center; justify-content: space-between; letter-spacing: -.01em; }
 .strata button span { position: relative; top: -9px; } .strata button span + span { top: 9px; } .strata button[aria-pressed=true] { font-weight: 600; } .strata button.wide { font-size: 22px; }
 .detail { padding: 30px; display: flex; flex-direction: column; gap: 24px; } .detail .btn-line { margin-top: auto; }
-.applist { padding: 12px 14px; overflow: auto; } .app-row { width: 100%; height: 56px; padding: 0 20px; border: 0; border-radius: 16px; background: none; display: grid; grid-template-columns: minmax(0, 1fr) 24% 84px; align-items: center; gap: 20px; text-align: left; }
+.applist { padding: 12px 14px; overflow: auto; min-height: 0; } .app-row { width: 100%; height: 56px; padding: 0 20px; border: 0; border-radius: 16px; background: none; display: grid; grid-template-columns: minmax(0, 1fr) 24% 84px; align-items: center; gap: 20px; text-align: left; }
 .app-row:hover { background: var(--hair); } .app-row[aria-pressed=true] { background: color-mix(in srgb, var(--acc) 15%, transparent); } .app-row > :last-child { text-align: right; }
 .huge { font-size: 54px; line-height: 1; letter-spacing: -.045em; color: var(--acc); } dl { margin: 0; padding-top: 22px; border-top: 1px solid var(--faint); display: flex; flex-direction: column; gap: 14px; } dd { margin: 0; text-align: right; }
 .days { height: 150px; } .days i { height: 12px; } .days i.on { width: 6px; border-radius: 3px; } .months { position: relative; height: 21px; margin-top: 14px; } .months span { position: absolute; }

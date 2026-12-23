@@ -1,117 +1,639 @@
-/* Burrow design reference: draws the five screens from window.DATA.
+/* Burrow frontend: draws the five screens from D, which is filled by the Go backend.
    URL options for testing: ?section=disk  ?theme=dark  ?state=loading|error|missing|empty */
 (function () {
-  const D = window.DATA, $ = s => document.querySelector(s), q = new URLSearchParams(location.search);
+  const $ = s => document.querySelector(s), q = new URLSearchParams(location.search);
   const SECTIONS = ['Status', 'Clean', 'Disk', 'Apps', 'History'];
-  const ui = { section: q.get('section') || 'status', off: new Set(), folder: null, app: D.apps[0]?.id, search: '' };
+  const BACKEND = window.go && window.go.main && window.go.main.App;
+  const call = (name, ...args) => {
+    if (!BACKEND || !BACKEND[name]) return Promise.reject(new Error('The backend is not connected.'));
+    return BACKEND[name](...args);
+  };
+  const secParam = (q.get('section') || 'status').toLowerCase();
+  const ui = {
+    section: SECTIONS.some(s => s.toLowerCase() === secParam) ? secParam : 'status',
+    off: new Set(), cleanOpen: new Set(), folder: null, app: null, search: '', appListScroll: 0, appError: '', notice: ''
+  };
+
+  // No sample data lives here: everything starts empty until the backend answers.
+  const D = {
+    now: '', actions: { clean: false, uninstall: false }, update: null,
+    status: null, recent: { cpu: [], memory: [], network: [] },
+    clean: [], cleanHeadline: { bytes: null, items: null }, cleanPlaces: 0,
+    drive: { path: 'C:\\', total: null, free: null },
+    disk: {
+      scanning: false, kind: '', targetName: '', startedAt: 0, error: '', cancelled: false, missing: false,
+      hasScan: false, scannedAt: 0, path: 'C:\\', name: 'C:', scanStatus: '', partial: false, unscanned: null,
+      totalSize: null, entries: [], breadcrumb: [], canBack: false
+    },
+    analyze: {}, apps: [], history: { sessions: [] }, debug: false,
+    load: {
+      status: { state: 'idle', error: '' }, clean: { state: 'idle', error: '' }, disk: { state: 'idle', error: '' },
+      apps: { state: 'idle', error: '' }, history: { state: 'idle', error: '' }
+    }
+  };
 
   // Names and paths come from the PC, so always escape them.
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
   const size = b => b == null ? 'Unknown' : b >= 1024 ** 4 ? (b / 1024 ** 4).toFixed(1) + ' TB' : b >= 1024 ** 3 ? +(b / 1024 ** 3).toFixed(b < 10 * 1024 ** 3 ? 1 : 0) + ' GB' : b >= 1024 ** 2 ? Math.round(b / 1024 ** 2) + ' MB' : Math.ceil(b / 1024) + ' KB';
   const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const errText = e => {
+    if (!e) return 'Something went wrong.';
+    let s = typeof e === 'string' ? e : (e.message || String(e));
+    s = s.replace(/^Error:\s*/, '');
+    return s || 'Something went wrong.';
+  };
+  // Console errors go to the backend log file when BURROW_LOG_FILE is set.
+  const jsLog = (tag, msg) => {
+    try {
+      const raw = window.go && window.go.main && window.go.main.App;
+      if (raw && raw.LogFrontend) Promise.resolve(raw.LogFrontend(tag + ': ' + msg)).catch(() => {});
+    } catch (e) { /* logging must never break the screen */ }
+  };
+  window.addEventListener('error', e => jsLog('error', `${e.message} @ ${e.filename || '?'}:${e.lineno || 0}:${e.colno || 0}`));
+  window.addEventListener('unhandledrejection', e => jsLog('unhandledrejection', String((e.reason && (e.reason.stack || e.reason.message)) || e.reason)));
+  const origConsoleError = console.error;
+  console.error = function (...args) {
+    try { jsLog('console.error', args.map(x => x && x.stack ? x.stack : String(x)).join(' ')); } catch (e) {}
+    return origConsoleError.apply(console, args);
+  };
   const head = (title, text, right = '') => `<header class="head"><div><h1>${esc(title)}</h1><p>${esc(text)}</p></div>${right}</header>`;
-  const btn = (label, action, cls = '', off = false) => `<button class="glass btn ${cls}" data-do="${action}" ${off ? 'disabled' : ''}>${esc(label)}</button>`;
+  const btn = (label, action, cls = '', off = false, id = '') => `<button class="glass btn ${cls}" ${id ? `id="${id}"` : ''} data-do="${action}" ${off ? 'disabled' : ''}>${esc(label)}</button>`;
   const bar = pct => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
-  function spark(values) { const lo = Math.min(...values), hi = Math.max(...values), r = Math.max(hi - lo, 4); return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline points="${values.map((v, i) => `${i / (values.length - 1) * 100},${36 - (v - lo) / r * 32}`).join(' ')}"/></svg>`; }
+  const elapsed = start => `<span class="mut small num" data-elapsed="${start || 0}">Elapsed 0:00</span>`;
+
+  function spark(values) {
+    const v = (values || []).slice();
+    if (!v.length) return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"></svg>`;
+    if (v.length === 1) v.push(v[0]);
+    const lo = Math.min(...v), hi = Math.max(...v), r = Math.max(hi - lo, 4);
+    return `<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><polyline points="${v.map((x, i) => `${i / (v.length - 1) * 100},${36 - (x - lo) / r * 32}`).join(' ')}"/></svg>`;
+  }
+
+  const fmtWhen = ms => {
+    const d = new Date(ms), now = new Date();
+    const t = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? t : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ', ' + t;
+  };
 
   const screens = {
     status() {
-      const s = D.status, c = s.disks[0], n = s.network[0];
+      const s = D.status;
+      if (!s) return states.loading('Checking your PC', 'Reading a first sample from Mole.');
+      const c = (s.disks && s.disks[0]) || null, n = (s.network && s.network[0]) || null;
+      const health = s.health_score, h = health == null ? 0 : health;
+      const cpu = s.cpu || {}, mem = s.memory || {};
       const meter = (name, value, unit, visual, note) => `<div class="meter"><span class="mut">${name}</span><span><b class="num">${value}</b> <span class="mut">${unit}</span></span>${visual}<span class="mut small">${note}</span></div>`;
-      const ticks = Array.from({ length: 100 }, (_, i) => `<i class="${i < s.health_score ? 'on' : ''}" style="height:${i === s.health_score - 1 ? 72 : i % 10 === 9 ? 48 : 32}px"></i>`).join('');
-      const title = s.health_score >= 80 ? 'Your PC is in good shape' : s.health_score >= 60 ? 'Your PC could use some care' : 'Your PC needs attention';
-      return head(title, `Up for ${s.uptime}`) +
-        `<section><div class="ticks" aria-hidden="true">${ticks}</div><div class="between mut" style="margin-top:14px"><span>Health</span><span><span class="med" style="color:var(--ink)">${s.health_score}</span> of 100</span></div></section>
+      const ticks = Array.from({ length: 100 }, (_, i) => `<i class="${i < h ? 'on' : ''}" style="height:${i === h - 1 ? 72 : i % 10 === 9 ? 48 : 32}px"></i>`).join('');
+      const title = health == null ? 'Your PC status is unknown' : health >= 80 ? 'Your PC is in good shape' : health >= 60 ? 'Your PC could use some care' : 'Your PC needs attention';
+      const cpuVal = cpu.usage == null ? 'Unknown' : Math.round(cpu.usage), cpuUnit = cpu.usage == null ? '' : '%';
+      const coreNote = cpu.core_count == null ? 'Core count Unknown' : cpu.core_count + ' cores';
+      const memVal = mem.used == null ? 'Unknown' : (mem.used / 1024 ** 3).toFixed(1), memUnit = mem.used == null ? '' : 'GB';
+      const driveName = 'Drive ' + esc(String(c ? c.mount : 'C').replace(/[:\\]+$/g, ''));
+      const freeBytes = c && c.total != null && c.used != null ? c.total - c.used : null;
+      const freeStr = size(freeBytes), freeParts = freeStr.indexOf(' ') > 0 ? freeStr.split(' ') : [freeStr, ''];
+      const driveVisual = `<div style="height:40px;display:grid;align-items:center">${bar(c && c.used_percent != null ? c.used_percent : 0)}</div>`;
+      const netVal = n && n.rx_rate_mbs != null ? n.rx_rate_mbs.toFixed(1) : 'Unknown';
+      const netUnit = n && n.rx_rate_mbs != null ? 'MB/s' : '';
+      const netNote = n && n.tx_rate_mbs != null ? n.tx_rate_mbs.toFixed(1) + ' MB/s up' : 'Upload Unknown';
+      const procs = s.top_processes;
+      const procRows = procs == null
+        ? '<tr><td colspan="3" class="mut">Reading what is busy right now…</td></tr>'
+        : procs.length
+          ? procs.slice(0, 4).map(p => `<tr><td class="cut">${esc(p.name)}</td><td class="mut num">${size(p.memory_bytes)}</td><td class="num">${p.cpu == null ? 'Unknown' : p.cpu.toFixed(1) + '%'}</td></tr>`).join('')
+          : '<tr><td colspan="3" class="mut">No busy apps reported.</td></tr>';
+      return head(title, `Up for ${s.uptime || 'Unknown'}`) +
+        `<section><div class="ticks" aria-hidden="true">${ticks}</div><div class="between mut" style="margin-top:14px"><span>Health</span><span><span class="med" style="color:var(--ink)">${health == null ? 'Unknown' : health}</span> of 100</span></div></section>
         <section class="glass panel meters">
-          ${meter('Processor', Math.round(s.cpu.usage), '%', spark(D.recent.cpu), s.cpu.core_count + ' cores')}
-          ${meter('Memory', (s.memory.used / 1024 ** 3).toFixed(1), 'GB', spark(D.recent.memory), 'of ' + size(s.memory.total))}
-          ${meter('Drive ' + esc(c.mount.replace(':', '')), ...size(c.total - c.used).split(' '), `<div style="height:40px;display:grid;align-items:center">${bar(c.used_percent)}</div>`, 'free of ' + size(c.total))}
-          ${meter('Network', n.rx_rate_mbs.toFixed(1), 'MB/s', spark(D.recent.network), n.tx_rate_mbs.toFixed(1) + ' MB/s up')}
+          ${meter('Processor', cpuVal, cpuUnit, spark(D.recent.cpu), coreNote)}
+          ${meter('Memory', memVal, memUnit, spark(D.recent.memory), 'of ' + size(mem.total))}
+          ${meter(driveName, freeParts[0], freeParts[1], driveVisual, 'free of ' + size(c ? c.total : null))}
+          ${meter('Network', netVal, netUnit, spark(D.recent.network), netNote)}
         </section>
-        <table><thead><tr><th>Busiest right now</th><th style="width:18%">Memory</th><th style="width:18%">Processor</th></tr></thead><tbody>${s.top_processes.slice(0, 4).map(p => `<tr><td class="cut">${esc(p.name)}</td><td class="mut num">${size(p.memory_bytes)}</td><td class="num">${p.cpu.toFixed(1)}%</td></tr>`).join('')}</tbody></table>`;
+        <table><thead><tr><th>Busiest right now</th><th style="width:18%">Memory</th><th style="width:18%">Processor</th></tr></thead><tbody>${procRows}</tbody></table>`;
     },
     clean() {
-      const on = D.clean.filter((_, i) => !ui.off.has(i)), total = size(sum(on, c => c.bytes)), tone = i => 'tone' + Math.min(i, 4);
-      return head(on.length ? `${total} can go` : 'Nothing selected', `From ${on.length} ${on.length === 1 ? 'place' : 'places'}. Nothing is removed until you say so.`) +
-        `<div class="bands" aria-hidden="true">${D.clean.map((c, i) => `<i class="${tone(i)} ${ui.off.has(i) ? 'off' : ''}" style="flex:${c.bytes / 1024 ** 2} 1 0"></i>`).join('')}</div>
-        <section class="glass panel list">${D.clean.map((c, i) => `<label class="row ${tone(i)}"><input type="checkbox" id="c${i}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow"><span class="med">${esc(c.name)}</span><br><span class="small mut">${esc(c.note)}</span></span><span class="big num">${size(c.bytes)}</span></label>`).join('')}</section>
-        <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn('Clean ' + total, 'clean', 'main', !D.actions.clean || !on.length)}</footer>`;
+      const H = D.cleanHeadline || {};
+      const total = H.bytes;
+      const on = D.clean.filter((_, i) => !ui.off.has(i));
+      const tone = i => 'tone' + Math.min(i, 4);
+      const headline = total == null ? 'Cleanup size Unknown' : `${size(total)} can go`;
+      const sub = `From ${D.clean.length} ${D.clean.length === 1 ? 'place' : 'places'}. Nothing is removed until you say so.`;
+      const bands = D.clean.map((c, i) => `<i class="${tone(i)} ${ui.off.has(i) ? 'off' : ''}" style="flex:${c.bytes != null ? c.bytes / 1024 ** 2 : 0.001} 1 0"></i>`).join('');
+      const rows = D.clean.map((c, i) => {
+        const open = ui.cleanOpen.has(i), files = c.files || [];
+        const amt = c.bytes == null ? 'Unknown' : c.atLeast ? `At least ${size(c.bytes)}` : size(c.bytes);
+        const fileWord = files.length === 1 ? '1 file' : `${files.length} files`;
+        const filesHtml = open ? `<span class="small mut" style="display:block;margin-top:8px">${files.map(f => `${esc(f.name)} — ${f.bytes != null ? size(f.bytes) : 'Unknown'}${f.count != null && f.count !== 1 ? ` (${f.count} items)` : ''}`).join('<br>') || 'No files listed.'}</span>` : '';
+        return `<div class="row ${tone(i)}"><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide' : 'Show'} ${fileWord}</span>${filesHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
+      }).join('');
+      return head(headline, sub) +
+        `<div class="bands" aria-hidden="true">${bands}</div>
+        <section class="glass panel list">${rows}</section>
+        <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn('Clean' + (total == null ? '' : ' ' + size(total)), 'clean', 'main', true)}</footer>`;
     },
     disk() {
-      const all = [...D.analyze[D.drive.path].entries].sort((a, b) => b.size - a.size), used = sum(all, e => e.size);
+      const k = D.disk, dv = D.drive || {};
+      const total = dv.total, free = dv.free;
+      const driveLetter = String(dv.path || 'C:\\').replace(/[:\\]+$/g, '') || 'C';
+      const usedDrive = total != null && free != null ? total - free : null;
+      const entries = k.entries || [];
+      const sized = entries.filter(e => e.size != null).sort((a, b) => b.size - a.size);
+      const used = sum(sized, e => e.size);
       // Folders under 5% are joined into "Everything else" so every layer stays readable and true to scale.
-      const main = all.filter(e => e.size / used >= .05).slice(0, 6), rest = all.filter(e => !main.includes(e));
+      const main = used > 0 ? sized.filter(e => e.size / used >= .05).slice(0, 6) : [], rest = sized.filter(e => !main.includes(e));
       const layers = [...main, ...(rest.length ? [{ name: 'Everything else', path: null, size: sum(rest, e => e.size), items: rest }] : [])].reverse();
-      const pick = layers.find(l => l.name === ui.folder) || layers[layers.length - 1];
-      const H = 500, bend = 44; let y = 14, paths = '', labels = '';
-      layers.forEach((l, i) => {
-        const h = l.size / used * (H - 28), y2 = y + h, n = layers.length, half = Math.floor(n / 2), light = i >= half,
+      const pick = layers.find(l => l.name === ui.folder) || layers[layers.length - 1] || null;
+      const H = 500, inner = H - 28, bend = 44;
+      // Thin layers get a minimum visible height so their labels stay readable.
+      const raw = layers.map(l => used > 0 ? l.size / used * inner : 0);
+      let heights = raw.slice();
+      const small = raw.filter(h => h < 24).length;
+      if (layers.length > 1 && small > 0) {
+        const bigSum = raw.filter(h => h >= 24).reduce((n, h) => n + h, 0);
+        const scale = bigSum > 0 ? Math.max(0, inner - small * 24) / bigSum : 0;
+        heights = raw.map(h => h < 24 ? 24 : h * scale);
+      }
+      let y = 14, paths = '', labels = '';
+      if (used > 0) layers.forEach((l, i) => {
+        const h = heights[i], y2 = y + h, n = layers.length, half = Math.floor(n / 2), light = i >= half, thin = h < 40,
           mix = light ? 78 + 22 * (i - half + 1) / (n - half) : 20 + 28 * i / Math.max(1, half - 1); // skips mid tones, where no text colour is readable
         paths += `<path style="fill:color-mix(in oklab, var(--acc) ${mix}%, var(--ground))" d="M0 ${y} C200 ${y - bend} 400 ${y + bend} 600 ${y} L600 ${y2} C400 ${y2 + bend} 200 ${y2 - bend} 0 ${y2} Z"/>`;
-        labels += `<button data-folder="${esc(l.name)}" aria-pressed="${l === pick}" class="${h > 90 ? 'wide' : ''}" style="top:${y / H * 100}%;height:${h / H * 100}%;color:${light ? 'var(--on)' : 'var(--ink)'}"><span>${esc(l.name)}</span><span class="num">${size(l.size)}</span></button>`;
+        const spanStyle = thin ? ' style="top:0"' : '';
+        labels += `<button data-folder="${esc(l.name)}" data-id="${esc(l.id || '')}" data-dir="${l.is_dir ? '1' : ''}" aria-pressed="${l === pick}" class="${h > 90 ? 'wide' : ''}" style="top:${y / H * 100}%;height:${h / H * 100}%;color:${light ? 'var(--on)' : 'var(--ink)'}"><span${spanStyle}>${esc(l.name)}</span><span class="num"${spanStyle}>${size(l.size)}</span></button>`;
         y = y2;
       });
-      const scan = D.analyze[pick.path], inside = pick.items || scan?.entries || [];
-      return head(size(D.drive.free) + ' free', `${size(D.drive.total - D.drive.free)} of ${size(D.drive.total)} used on drive ${D.drive.path[0]}`, btn('Scan again', 'scan')) +
+      const sub = usedDrive == null ? `Space used on drive ${driveLetter} is Unknown` : `${size(usedDrive)} of ${size(total)} used on drive ${driveLetter}`;
+      const meta = [];
+      if (k.scanStatus) meta.push(k.path);
+      if (k.scannedAt) meta.push('Scanned ' + fmtWhen(k.scannedAt));
+      if (k.partial) meta.push(k.unscanned != null && k.unscanned > 0 ? `Partial scan: ${size(k.unscanned)} of used space could not be scanned.` : 'Partial scan: some files or folders could not be scanned.');
+      if (!k.scanning && k.cancelled) meta.push('Scan cancelled; showing the last result.');
+      if (!k.scanning && k.error) meta.push('Last scan failed: ' + k.error);
+      if (ui.notice) meta.push(ui.notice);
+      let right;
+      if (k.scanning) right = `${elapsed(k.startedAt)}${btn('Cancel', 'cancel')}`;
+      else right = `${k.canBack ? btn('Back', 'back') : ''}${btn('Scan again', 'scan')}`;
+      if (right) right = `<div style="display:flex;align-items:center;gap:12px">${right}</div>`;
+      let detail;
+      if (!pick) {
+        detail = `<div><h2>${esc(k.name || driveLetter)}</h2><span class="mut">${entries.length ? 'Sizes are Unknown for the items in this folder.' : 'Nothing found inside this folder.'}</span></div>`;
+      } else {
+        const inside = pick.items || [], pct = used > 0 ? Math.round(pick.size / used * 100) : null;
+        const body = pick.items
+          ? inside.slice(0, 5).map(f => `<div><div class="between" style="margin-bottom:8px"><span class="cut">${esc(f.name)}</span><span class="mut num">${size(f.size)}</span></div>${bar(f.size != null && pick.size > 0 ? f.size / pick.size * 100 : 0)}</div>`).join('') || '<span class="mut">Nothing found inside this folder.</span>'
+          : pick.is_dir ? '<span class="mut">Click this layer to see what is inside.</span>' : '<span class="mut">This is a file.</span>';
+        detail = `<div><h2>${esc(pick.name)}</h2><span class="mut">${size(pick.size)}, ${pct == null ? 'Unknown' : pct + '% of what is used'}</span></div>${body}`;
+      }
+      return head(free == null ? 'Free space Unknown' : size(free) + ' free', sub, right) +
+        (meta.length ? `<p class="small mut" style="margin:-20px 0 0">${esc(meta.join(' · '))}</p>` : '') +
         `<div class="cols"><section class="strata" aria-label="What fills the drive"><svg viewBox="0 0 600 ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>${labels}</section>
-        <section class="glass panel detail" aria-live="polite"><div><h2>${esc(pick.name)}</h2><span class="mut">${size(pick.size)}, ${Math.round(pick.size / used * 100)}% of what is used</span></div>
-        ${inside.length ? inside.slice(0, 5).map(f => `<div><div class="between" style="margin-bottom:8px"><span class="cut">${esc(f.name)}</span><span class="mut num">${size(f.size)}</span></div>${bar(f.size / pick.size * 100)}</div>`).join('') : '<span class="mut">Open this folder to see what is inside.</span>'}</section></div>`;
+        <section class="glass panel detail" aria-live="polite">${detail}</section></div>`;
     },
     apps() {
-      const f = ui.search.trim().toLowerCase(), list = [...D.apps].sort((a, b) => (b.size_bytes ?? -1) - (a.size_bytes ?? -1)), max = list[0]?.size_bytes || 1;
-      const shown = list.filter(a => (a.name + ' ' + (a.publisher || '')).toLowerCase().includes(f)), pick = list.find(a => a.id === ui.app) || list[0];
+      const list = sortedApps(), max = (list[0] && list[0].size_bytes) || 1, pick = list.find(a => a.id === ui.app) || list[0] || null;
+      const detail = !pick ? '<section class="detail" style="padding:20px 0 0" aria-live="polite"><span class="mut">No app selected.</span></section>' : (() => {
+        const rows = [['Publisher', pick.publisher], ['Version', pick.version], ['Folder', pick.path]].map(([k, v]) => `<div class="between"><dt class="mut">${k}</dt><dd class="cut" title="${esc(v || '')}">${esc(v || 'Unknown')}</dd></div>`).join('');
+        const err = ui.appError ? `<p class="small mut" style="margin:14px 0 0">${esc(ui.appError)}</p>` : '';
+        return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><h2>${esc(pick.name)}</h2><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}${err}</div></section>`;
+      })();
       return head(`${list.length} apps installed`, 'Largest first. Choose one to see the details.', `<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label>`) +
-        `<div class="cols"><section class="glass panel applist">${shown.map(a => `<button class="app-row" data-app="${esc(a.id)}" aria-pressed="${a === pick}"><span class="med cut">${esc(a.name)}</span>${bar(a.size_bytes ? Math.max(1.5, a.size_bytes / max * 100) : 0)}<span class="num ${a.size_bytes == null ? 'mut' : ''}">${size(a.size_bytes)}</span></button>`).join('') || '<p class="mut" style="padding:16px 20px">No apps match that search.</p>'}</section>
-        <section class="detail" style="padding:20px 0 0" aria-live="polite"><h2>${esc(pick.name)}</h2><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div>
-        <dl>${[['Publisher', pick.publisher], ['Version', pick.version], ['Folder', pick.path]].map(([k, v]) => `<div class="between"><dt class="mut">${k}</dt><dd class="cut" title="${esc(v)}">${esc(v || 'Unknown')}</dd></div>`).join('')}</dl>
-        <div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open')}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}</div></section></div>`;
+        `<div class="cols"><section class="glass panel applist" id="applist">${appListHtml(ui.appListScroll)}</section>${detail}</div>`;
     },
     history() {
       const NAMES = { clean: 'Clean', purge: 'Project files', installer: 'Old installers', uninstall: 'Uninstall', optimize: 'Optimise' }, DAY = 864e5;
-      const items = s => s.actions.removed + s.actions.recycled + s.actions.uninstalled, day = s => Date.parse(s.started_at.slice(0, 10)), S = D.history.sessions;
-      const end = Date.parse(D.now), start = Math.max(end - 89 * DAY, Math.min(...S.map(day)) - 6 * DAY), days = Math.round((end - start) / DAY) + 1, max = Math.max(1, ...S.map(items));
-      const byDay = {}; S.forEach(s => { const i = Math.round((day(s) - start) / DAY); byDay[i] = (byDay[i] || 0) + items(s); });
+      const S = (D.history.sessions || []).filter(s => s && typeof s.started_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s.started_at) && isFinite(Date.parse(s.started_at.slice(0, 10))));
+      if (!S.length) return states.empty();
+      const items = s => {
+        const a = s.actions; if (!a) return null;
+        const vals = [a.removed, a.recycled, a.uninstalled];
+        if (vals.some(v => v == null)) return null;
+        return vals.reduce((n, v) => n + v, 0);
+      };
+      const day = s => Date.parse(s.started_at.slice(0, 10));
+      const end = Date.parse(D.now) || Date.now();
+      const minDay = Math.min(...S.map(day));
+      const start = Math.max(end - 89 * DAY, minDay - 6 * DAY);
+      const days = Math.max(1, Math.round((end - start) / DAY) + 1);
+      const counts = S.map(items), known = counts.filter(v => v != null);
+      const max = Math.max(1, ...known);
+      const total = known.length === S.length ? sum(known, v => v) : null;
+      const byDay = {}; S.forEach(s => { const v = items(s); if (v == null) return; const i = Math.round((day(s) - start) / DAY); byDay[i] = (byDay[i] || 0) + v; });
       let ticks = '', months = `<span>${new Date(start).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}</span>`;
-      for (let i = 0; i < days; i++) { const d = new Date(start + i * DAY); ticks += `<i class="${byDay[i] ? 'on' : ''}" ${byDay[i] ? `style="height:${Math.max(18, byDay[i] / max * 150)}px"` : ''}></i>`; if (d.getUTCDate() === 1 && i > 8 && i < days - 6) months += `<span style="left:${i / (days - 1) * 100}%">${d.toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}</span>`; }
-      return head(`${sum(S, items).toLocaleString('en-GB')} items cleared`, `${S.length} cleanups since ${new Date(Math.min(...S.map(day))).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}`) +
+      for (let i = 0; i < days; i++) { const d = new Date(start + i * DAY); ticks += `<i class="${byDay[i] ? 'on' : ''}" ${byDay[i] ? `style="height:${Math.max(18, Math.min(150, byDay[i] / max * 150))}px"` : ''}></i>`; if (d.getUTCDate() === 1 && i > 8 && i < days - 6) months += `<span style="left:${i / Math.max(1, days - 1) * 100}%">${d.toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}</span>`; }
+      const rows = S.map(s => `<tr><td class="med">${new Date(day(s)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}</td><td class="mut" style="text-align:left">${esc(NAMES[s.command] || s.command)}</td><td class="mut num">${s.actions && s.actions.skipped != null ? s.actions.skipped : 'Unknown'}</td><td class="big num">${items(s) == null ? 'Unknown' : items(s)}</td></tr>`).join('');
+      return head(total == null ? 'Unknown items cleared' : `${total.toLocaleString('en-GB')} items cleared`, `${S.length} ${S.length === 1 ? 'cleanup' : 'cleanups'} since ${new Date(minDay).toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' })}`) +
         `<section><div class="ticks days" aria-hidden="true">${ticks}</div><div class="months mut" aria-hidden="true">${months}</div></section>
-        <section class="glass panel table-panel"><table><thead><tr><th style="width:36%">Date</th><th style="width:32%;text-align:left">What ran</th><th>Skipped</th><th>Items cleared</th></tr></thead><tbody>${S.map(s => `<tr><td class="med">${new Date(day(s)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}</td><td class="mut" style="text-align:left">${esc(NAMES[s.command] || s.command)}</td><td class="mut num">${s.actions.skipped}</td><td class="big num">${items(s)}</td></tr>`).join('')}</tbody></table></section>`;
+        <section class="glass panel table-panel"><table><thead><tr><th style="width:36%">Date</th><th style="width:32%;text-align:left">What ran</th><th>Skipped</th><th>Items cleared</th></tr></thead><tbody>${rows}</tbody></table></section>`;
     }
   };
+
   // Every screen needs these. Pass real messages from the backend.
   const states = {
-    loading: () => `<div class="state"><h2>Scanning drive C</h2><span class="mut">This can take a few minutes.</span>${btn('Cancel', 'cancel')}</div>`,
-    error: () => `<div class="state"><h2>That did not work</h2><span class="mut">Mole returned something Burrow could not read.</span>${btn('Try again', 'retry')}</div>`,
+    loading: (title = 'Loading', text = '', cancel = false, startedAt = 0) => `<div class="state"><h2>${esc(title)}</h2><span class="mut">${esc(text)}</span>${cancel ? elapsed(startedAt) + btn('Cancel', 'cancel', '', false, 'cancel-scan') : ''}</div>`,
+    error: (msg = 'Mole returned something Burrow could not read.') => `<div class="state"><h2>That did not work</h2><span class="mut">${esc(msg)}</span>${btn('Try again', 'retry')}</div>`,
     missing: () => `<div class="state"><h2>Mole is not installed</h2><span class="mut">Open a terminal, run this, then check again.</span><code>scoop install mole</code>${btn('Check again', 'retry', 'main')}</div>`,
-    empty: () => `<div class="state"><h2>Nothing here yet</h2><span class="mut">Your cleanups will show up here.</span></div>`
+    empty: (title = 'Nothing here yet', text = 'Your cleanups will show up here.') => `<div class="state"><h2>${esc(title)}</h2><span class="mut">${esc(text)}</span></div>`,
+    cancelled: () => `<div class="state"><h2>Scan cancelled</h2><span class="mut">Nothing was scanned yet.</span>${btn('Scan again', 'scan', 'main')}</div>`
   };
 
+  function loadingFor(section) {
+    if (section === 'status') return states.loading('Checking your PC', 'Reading a first sample from Mole.');
+    if (section === 'clean') return states.loading('Checking what can be cleaned', 'Mole is doing a dry run. Nothing is removed.');
+    if (section === 'disk') return states.loading('Checking drive C', 'Reading free space from Windows.');
+    if (section === 'apps') return states.loading('Reading installed apps', 'Mole is listing apps and their sizes.');
+    return states.loading('Loading history', 'Reading past Mole runs.');
+  }
+
+  function pickScreen() {
+    const forced = q.get('state');
+    if (forced === 'loading') return states.loading('Scanning drive C', 'This can take a few minutes.', true, 0);
+    if (forced === 'error') return states.error();
+    if (forced === 'missing') return states.missing();
+    if (forced === 'empty') return states.empty();
+    const sec = ui.section, L = D.load[sec];
+    if (sec === 'disk') return diskScreen();
+    if (L.state === 'missing') return states.missing();
+    if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
+    if (L.state === 'loading' || L.state === 'idle') return loadingFor(sec);
+    if (L.state === 'empty') {
+      if (sec === 'clean') return states.empty('Nothing to tidy', 'Mole found nothing in its dry run.');
+      if (sec === 'apps') return states.empty('No apps found', 'Mole did not list any installed apps.');
+      return states.empty();
+    }
+    return screens[sec]();
+  }
+
+  function diskScreen() {
+    const L = D.load.disk;
+    if (L.state === 'missing') return states.missing();
+    if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
+    if (L.state !== 'ready') return loadingFor('disk');
+    const k = D.disk;
+    if (k.missing) return states.missing();
+    if (k.scanning && (k.kind === 'drill' || !k.hasScan)) {
+      const title = k.kind === 'drill' && k.targetName ? `Scanning ${k.targetName}` : 'Scanning drive C';
+      return states.loading(title, 'This can take a few minutes.', true, k.startedAt);
+    }
+    if (!k.hasScan) {
+      if (k.error) return states.error(k.error);
+      if (k.cancelled) return states.cancelled();
+      return states.loading('Scanning drive C', 'This can take a few minutes.', true, k.startedAt);
+    }
+    return screens.disk();
+  }
+
+  // Apps list: only the visible rows are in the DOM, with spacers keeping the scroll height.
+  const ROW_H = 56, LIST_PAD = 12;
+  function sortedApps() { return [...D.apps].sort((a, b) => (b.size_bytes ?? -1) - (a.size_bytes ?? -1)); }
+  function filteredApps() {
+    const f = ui.search.trim().toLowerCase(), s = sortedApps();
+    return f ? s.filter(a => ((a.name || '') + ' ' + (a.publisher || '')).toLowerCase().includes(f)) : s;
+  }
+  function appListHtml(scrollTop) {
+    const list = filteredApps();
+    if (!list.length) return '<p class="mut" style="padding:16px 20px">No apps match that search.</p>';
+    const el = document.getElementById('applist');
+    const height = el && el.clientHeight > 100 ? el.clientHeight : 700;
+    const start = Math.max(0, Math.floor((Math.max(0, scrollTop || 0) - LIST_PAD) / ROW_H) - 4);
+    const count = Math.max(1, Math.ceil((height - LIST_PAD) / ROW_H)) + 8;
+    const end = Math.min(list.length, start + count);
+    const all = sortedApps(), max = (all[0] && all[0].size_bytes) || 1;
+    const pickId = ((all.find(a => a.id === ui.app) || all[0]) || {}).id;
+    const rows = list.slice(start, end).map(a => `<button class="app-row" data-app="${esc(a.id)}" aria-pressed="${a.id === pickId}"><span class="med cut">${esc(a.name)}</span>${bar(a.size_bytes ? Math.max(1.5, a.size_bytes / max * 100) : 0)}<span class="num ${a.size_bytes == null ? 'mut' : ''}">${size(a.size_bytes)}</span></button>`).join('');
+    const top = start * ROW_H, bottom = (list.length - end) * ROW_H;
+    return (top ? `<div style="height:${top}px"></div>` : '') + rows + (bottom ? `<div style="height:${bottom}px"></div>` : '');
+  }
+
+  let drawnSection = null;
   function draw(animate) {
-    const a = document.activeElement, key = a?.id || null, at = a?.selectionStart, data = a?.dataset || {}, scroll = $('.applist')?.scrollTop;
+    const mainEl = $('main'), a = document.activeElement, key = a?.id || null, at = a?.selectionStart, data = a?.dataset || {};
+    const listScroll = $('.applist')?.scrollTop;
+    if (listScroll != null) ui.appListScroll = listScroll;
+    const sameSection = drawnSection === ui.section;
+    const mainScroll = sameSection ? (mainEl?.scrollTop || 0) : 0;
+    drawnSection = ui.section;
     document.body.dataset.section = ui.section;
     const i = SECTIONS.findIndex(s => s.toLowerCase() === ui.section);
-    $('.bubble').style.setProperty('--i', i);
+    if (i >= 0) $('.bubble').style.setProperty('--i', i);
     document.querySelectorAll('.menu button').forEach((b, n) => n === i ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-    const make = states[q.get('state')] || screens[ui.section];
-    $('main').innerHTML = `<div class="screen ${animate ? 'enter' : ''}">${make()}</div>`;
-    Glass.attach($('main'));
-    if (scroll) $('.applist').scrollTop = scroll;
+    mainEl.innerHTML = `<div class="screen ${animate ? 'enter' : ''}">${pickScreen()}</div>`;
+    Glass.attach(mainEl);
+    if (ui.section === 'apps') { const al = $('.applist'); if (al && ui.appListScroll) al.scrollTop = ui.appListScroll; }
+    if (mainScroll) mainEl.scrollTop = mainScroll;
     const back = key ? document.getElementById(key) : data.app ? $(`[data-app="${CSS.escape(data.app)}"]`) : data.folder ? $(`[data-folder="${CSS.escape(data.folder)}"]`) : null; // keep keyboard focus
-    if (back) { back.focus({ preventScroll: true }); if (key === 'search') back.setSelectionRange(at, at); }
+    if (back) { back.focus({ preventScroll: true }); if (key === 'search' && typeof at === 'number') back.setSelectionRange(at, at); }
+    if (D.debug) {
+      try {
+        const m = document.querySelector('main'), al = document.getElementById('applist'), se = document.getElementById('search');
+        jsLog('screen', ui.section + ' ' + JSON.stringify({
+          state: D.load[ui.section].state, busy: D.disk.scanning, kind: D.disk.kind,
+          buttons: [...document.querySelectorAll('main button[data-do]')].map(b => { const r = b.getBoundingClientRect(); return `${b.dataset.do}:${b.disabled ? 'off' : 'on'}:${b.textContent}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}`; }),
+          layers: [...document.querySelectorAll('.strata button')].map(b => { const r = b.getBoundingClientRect(); return `${b.textContent}|${b.dataset.id || ''}|${b.dataset.dir || ''}|${b.getAttribute('aria-pressed')}@${Math.round(r.left + r.width / 2)},${Math.round(r.top + r.height / 2)}|${Math.round(r.height)}`; }),
+          active: document.activeElement && (document.activeElement.id || document.activeElement.tagName),
+          search: se ? se.value : null,
+          list: al ? (() => { const rows = al.querySelectorAll('.app-row'), r = rows[0] && rows[0].getBoundingClientRect(); return { top: al.scrollTop, rows: rows.length, height: al.scrollHeight, client: al.clientHeight, first: r ? [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)] : null }; })() : null,
+          mainScroll: m ? m.scrollTop : 0,
+          text: m ? m.innerText : ''
+        }));
+      } catch (e) {}
+    }
   }
+
+  // ----- Backend calls -----
+  function applyStatus(p) {
+    if (!p) return;
+    if (p.missing) { D.load.status = { state: 'missing', error: '' }; return; }
+    if (p.error) { D.load.status = { state: 'error', error: p.error }; return; }
+    if (p.status) {
+      D.status = p.status; D.recent = p.recent || D.recent;
+      D.load.status = { state: 'ready', error: '' };
+    }
+  }
+
+  function applyDisk(p) {
+    if (!p) return;
+    if (p.drive) D.drive = p.drive;
+    const sc = p.scan || {}, v = p.view || {};
+    D.disk = {
+      scanning: !!sc.scanning, kind: sc.kind || '', targetName: sc.targetName || '', startedAt: sc.startedAt || 0,
+      error: sc.error || '', cancelled: !!sc.cancelled, missing: !!sc.missing,
+      hasScan: !!v.hasScan, scannedAt: v.scannedAt || 0, path: v.path || 'C:\\', name: v.name || '',
+      scanStatus: v.scanStatus || '', partial: !!v.partial, unscanned: v.unscanned ?? null,
+      totalSize: v.totalSize ?? null, entries: v.entries || [], breadcrumb: v.breadcrumb || [], canBack: !!v.canBack
+    };
+    D.analyze = p.analyze || {};
+  }
+
+  let statusTimer = null, statusInFlight = false;
+  async function pollStatusNow() {
+    if (!BACKEND || statusInFlight) return;
+    statusInFlight = true;
+    try {
+      const p = await call('GetStatus');
+      applyStatus(p);
+      if (ui.section === 'status') draw(false);
+    } catch (e) { /* keep the last screen; the next tick retries */ }
+    finally { statusInFlight = false; }
+  }
+  async function statusTick() {
+    statusTimer = null;
+    if (BACKEND && ui.section === 'status') {
+      let min = false;
+      try {
+        if (window.runtime && window.runtime.WindowIsMinimised) min = await window.runtime.WindowIsMinimised();
+      } catch (e) { min = false; }
+      if (!min) await pollStatusNow(); // while minimised: no status polling
+    }
+    statusTimer = setTimeout(statusTick, D.load.status.state === 'ready' ? 2000 : 300); // fast first sample, then live every 2s
+  }
+  function nudgeStatus() {
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (!statusInFlight) statusTimer = setTimeout(statusTick, 30);
+  }
+
+  async function loadClean() {
+    D.load.clean = { state: 'loading', error: '' };
+    draw(true);
+    try {
+      const r = await call('LoadClean');
+      if (r.state === 'missing') D.load.clean = { state: 'missing', error: '' };
+      else if (r.state === 'error') D.load.clean = { state: 'error', error: r.error || 'Mole returned something Burrow could not read.' };
+      else {
+        D.clean = r.items || [];
+        D.cleanHeadline = { bytes: r.headlineBytes ?? null, items: r.itemCount ?? null };
+        D.cleanPlaces = r.places != null ? r.places : D.clean.length;
+        ui.off = new Set(); ui.cleanOpen = new Set();
+        D.load.clean = { state: D.clean.length ? 'ready' : 'empty', error: '' };
+      }
+    } catch (e) { D.load.clean = { state: 'error', error: errText(e) }; }
+    if (ui.section === 'clean') draw();
+  }
+
+  async function loadApps() {
+    D.load.apps = { state: 'loading', error: '' };
+    draw(true);
+    try {
+      const r = await call('LoadApps');
+      if (r.state === 'missing') D.load.apps = { state: 'missing', error: '' };
+      else if (r.state === 'error') D.load.apps = { state: 'error', error: r.error || 'Mole returned something Burrow could not read.' };
+      else {
+        D.apps = r.apps || [];
+        ui.appError = ''; ui.appListScroll = 0;
+        if (!D.apps.some(a => a.id === ui.app)) ui.app = D.apps.length ? D.apps[0].id : null;
+        D.load.apps = { state: D.apps.length ? 'ready' : 'empty', error: '' };
+      }
+    } catch (e) { D.load.apps = { state: 'error', error: errText(e) }; }
+    if (ui.section === 'apps') draw();
+  }
+
+  async function loadHistory() {
+    D.load.history = { state: 'loading', error: '' };
+    draw(true);
+    try {
+      const r = await call('LoadHistory');
+      if (r.state === 'missing') D.load.history = { state: 'missing', error: '' };
+      else if (r.state === 'error') D.load.history = { state: 'error', error: r.error || 'Mole returned something Burrow could not read.' };
+      else {
+        D.history = { sessions: r.sessions || [] };
+        D.load.history = { state: D.history.sessions.length ? 'ready' : 'empty', error: '' };
+      }
+    } catch (e) { D.load.history = { state: 'error', error: errText(e) }; }
+    if (ui.section === 'history') draw();
+  }
+
+  async function startScan() {
+    ui.notice = '';
+    try {
+      const p = await call('StartScan');
+      applyDisk(p);
+      D.load.disk = { state: 'ready', error: '' };
+      if (ui.section === 'disk') draw(false);
+      if (D.disk.scanning) pollDiskUntilDone();
+    } catch (e) {
+      D.disk.error = errText(e);
+      if (ui.section === 'disk') draw();
+    }
+  }
+
+  async function cancelScan() {
+    try {
+      const p = await call('CancelScan');
+      applyDisk(p);
+      if (ui.section === 'disk') draw();
+    } catch (e) { /* next poll picks up the state */ }
+  }
+
+  async function drill(id) {
+    ui.folder = null; ui.notice = '';
+    try {
+      const p = await call('Drill', id); // the frontend sends only the entry id, never a path
+      applyDisk(p);
+      if (ui.section === 'disk') draw(false);
+      if (D.disk.scanning) pollDiskUntilDone();
+    } catch (e) {
+      ui.notice = errText(e);
+      if (ui.section === 'disk') draw();
+    }
+  }
+
+  async function diskBack() {
+    ui.notice = '';
+    try {
+      const p = await call('Back');
+      applyDisk(p);
+      ui.folder = null;
+      if (ui.section === 'disk') draw();
+    } catch (e) { ui.notice = errText(e); if (ui.section === 'disk') draw(); }
+  }
+
+  let diskPollActive = false;
+  async function pollDiskUntilDone() {
+    if (diskPollActive) return;
+    diskPollActive = true;
+    try {
+      while (D.disk.scanning) {
+        await sleep(400);
+        let p;
+        try { p = await call('GetDisk'); } catch (e) { break; }
+        applyDisk(p);
+      }
+    } finally { diskPollActive = false; }
+    if (ui.section === 'disk') draw(false);
+  }
+
+  async function openDisk() {
+    D.load.disk = { state: 'loading', error: '' };
+    draw(true);
+    try {
+      const p = await call('GetDisk');
+      applyDisk(p);
+      D.load.disk = { state: 'ready', error: '' };
+      if (D.disk.missing) { draw(); return; }
+      if (!D.disk.hasScan && !D.disk.scanning && !D.disk.error && !D.disk.cancelled) { await startScan(); return; }
+      if (ui.section === 'disk') draw();
+      if (D.disk.scanning) pollDiskUntilDone();
+    } catch (e) {
+      D.load.disk = { state: 'error', error: errText(e) };
+      if (ui.section === 'disk') draw();
+    }
+  }
+
+  async function openFolder() {
+    const list = sortedApps(), pick = list.find(a => a.id === ui.app) || list[0];
+    if (!pick || !pick.hasFolder) return;
+    ui.appError = '';
+    try { await call('OpenAppFolder', pick.id); } // only the app id is sent
+    catch (e) { ui.appError = errText(e); }
+    if (ui.section === 'apps') draw();
+  }
+
+  function go(section) {
+    if (!SECTIONS.some(s => s.toLowerCase() === section)) return;
+    ui.section = section; ui.notice = ''; ui.appError = '';
+    if (section === 'status') { draw(true); nudgeStatus(); return; }
+    if (section === 'clean' && D.load.clean.state === 'idle') { loadClean(); return; }
+    if (section === 'disk' && D.load.disk.state === 'idle') { openDisk(); return; }
+    if (section === 'apps' && D.load.apps.state === 'idle') { loadApps(); return; }
+    if (section === 'history' && D.load.history.state === 'idle') { loadHistory(); return; }
+    draw(true);
+    if (section === 'disk' && D.disk.scanning) pollDiskUntilDone();
+  }
+
+  function retrySection() {
+    const sec = ui.section;
+    if (sec === 'status') { D.load.status = { state: 'loading', error: '' }; draw(); pollStatusNow(); }
+    else if (sec === 'clean') loadClean();
+    else if (sec === 'disk') openDisk();
+    else if (sec === 'apps') loadApps();
+    else if (sec === 'history') loadHistory();
+  }
+
+  function applyUpdate() {
+    const u = D.update;
+    if (u && u.available) {
+      $('.update').innerHTML = `<span class="small mut">Mole ${esc(u.available)} is ready</span><button data-do="update">Update</button>`;
+      $('#notes').textContent = u.notes || '';
+      $('#ver').textContent = `Mole ${u.available} is ready`;
+      $('#from').textContent = `You have ${u.installed || 'Unknown'}.`;
+    } else {
+      $('.update').innerHTML = '';
+    }
+  }
+
+  // ----- Events -----
   document.addEventListener('click', e => {
+    const openEl = e.target.closest('[data-clean-open]');
+    if (openEl) { const i = +openEl.dataset.cleanOpen; ui.cleanOpen.has(i) ? ui.cleanOpen.delete(i) : ui.cleanOpen.add(i); draw(); return; }
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset;
-    if (d.go) { ui.section = d.go; draw(true); } else if (d.folder) { ui.folder = d.folder; draw(); } else if (d.app) { ui.app = d.app; draw(); }
-    else if (d.do === 'update') { $('dialog').showModal(); Glass.attach(document.body); } else if (d.do === 'close') $('dialog').close();
-    // Other data-do values (scan, open, clean, uninstall, cancel, retry, min, max, quit) are for the backend.
+    if (d.go) go(d.go);
+    else if (d.folder !== undefined) {
+      if (d.id && d.dir === '1') drill(d.id); // folders can be drilled; files and groups only select
+      else { ui.folder = d.folder; draw(); }
+    }
+    else if (d.app) { ui.app = d.app; ui.appError = ''; draw(); }
+    else if (d.do === 'update') { $('dialog').showModal(); Glass.attach(document.body); }
+    else if (d.do === 'close') $('dialog').close();
+    else if (d.do === 'scan') startScan();
+    else if (d.do === 'cancel') cancelScan();
+    else if (d.do === 'back') diskBack();
+    else if (d.do === 'open') openFolder();
+    else if (d.do === 'retry') retrySection();
+    // clean, uninstall and run-update are not wired: version 1 never deletes.
+  });
+  document.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-clean-open]')) { e.preventDefault(); e.target.click(); }
   });
   document.addEventListener('change', e => { const i = e.target.dataset.clean; if (i !== undefined) { ui.off.has(+i) ? ui.off.delete(+i) : ui.off.add(+i); draw(); } });
-  document.addEventListener('input', e => { if (e.target.id === 'search') { ui.search = e.target.value; draw(); } });
+  document.addEventListener('input', e => {
+    if (e.target.id === 'search') {
+      ui.search = e.target.value; ui.appListScroll = 0;
+      const al = $('.applist'); if (al) al.scrollTop = 0;
+      draw();
+    }
+  });
+  document.addEventListener('scroll', e => {
+    const el = e.target;
+    if (el && el.id === 'applist' && ui.section === 'apps') {
+      const top = el.scrollTop;
+      ui.appListScroll = top;
+      el.innerHTML = appListHtml(top);
+      el.scrollTop = top; // replacing the rows must not jump back to the top
+      if (D.debug) jsLog('scroll', JSON.stringify({ top: el.scrollTop, rows: el.querySelectorAll('.app-row').length, height: el.scrollHeight, client: el.clientHeight, text: [...el.querySelectorAll('.app-row')].slice(0, 3).map(r => r.innerText.replace(/\n/g, ' ')) }));
+    }
+  }, true);
+
+  setInterval(() => {
+    document.querySelectorAll('[data-elapsed]').forEach(el => {
+      const start = +el.dataset.elapsed;
+      if (!start) { el.textContent = 'Elapsed 0:00'; return; }
+      const s = Math.max(0, Math.floor((Date.now() - start) / 1000));
+      el.textContent = `Elapsed ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      if (D.debug && el._last !== s) { el._last = s; jsLog('elapsed', `${ui.section} ${el.textContent}`); }
+    });
+  }, 250);
 
   const dark = matchMedia('(prefers-color-scheme: dark)'), theme = () => document.body.dataset.theme = q.get('theme') || (dark.matches ? 'dark' : 'light');
   dark.addEventListener('change', theme); theme();
   $('.menu').insertAdjacentHTML('beforeend', SECTIONS.map(s => `<button data-go="${s.toLowerCase()}">${s}</button>`).join(''));
-  if (D.update) { $('.update').innerHTML = `<span class="small mut">Mole ${esc(D.update.available)} is ready</span><button data-do="update">Update</button>`; $('#notes').textContent = D.update.notes; $('#ver').textContent = `Mole ${D.update.available} is ready`; $('#from').textContent = `You have ${D.update.installed}.`; }
-  draw(); Glass.attach(document.body);
+
+  async function boot() {
+    D.load.status = { state: 'loading', error: '' };
+    draw();
+    Glass.attach(document.body);
+    if (!BACKEND) return;
+    try {
+      const init = await call('Init');
+      D.now = init.now || D.now;
+      D.actions = init.actions || D.actions;
+      D.update = init.update ?? null;
+      D.debug = !!init.debug;
+      if (init.drive) D.drive = init.drive;
+    } catch (e) { /* the screens show their own errors when they load */ }
+    applyUpdate();
+    if (ui.section === 'status') { draw(); statusTick(); }
+    else go(ui.section);
+  }
+  boot();
 })();
