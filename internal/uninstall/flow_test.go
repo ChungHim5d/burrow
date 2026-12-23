@@ -32,13 +32,22 @@ func (h *harness) env(k string) string {
 	switch strings.ToUpper(k) {
 	case "SYSTEMROOT":
 		return h.winDir
-	case "PROGRAMFILES":
-		return filepath.Join(h.sb.Root, "Program Files")
+	case "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA":
+		// The sandbox root plays the role of Program Files so any fake exe
+		// inside it is in an allowed program folder; location rules have
+		// their own tests in command_test.go.
+		return h.sb.Root
+	case "LOCALAPPDATA":
+		return h.sb.LocalAppData
+	case "APPDATA":
+		return h.sb.AppData
+	case "PUBLIC":
+		return "" // let the code derive parent(profile)/Public inside the sandbox
 	}
 	return os.Getenv(k)
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, mutate ...func(*testsandbox.Sandbox, *uninstall.Config)) *harness {
 	t.Helper()
 	sb := testsandbox.New(t)
 	h := &harness{
@@ -56,7 +65,7 @@ func newHarness(t *testing.T) *harness {
 	if err := sb.WriteFile(filepath.Join(h.winDir, "System32", "msiexec.exe"), []byte("MZ"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.mgr = uninstall.New(uninstall.Config{
+	cfg := uninstall.Config{
 		Registry:     h.reg,
 		Launcher:     h.launch,
 		Bin:          h.bin,
@@ -73,7 +82,11 @@ func newHarness(t *testing.T) *harness {
 		ListApps:     func() []uninstall.ListedApp { return append([]uninstall.ListedApp{}, h.listed...) },
 		OnGone:       func(id string) { h.gone = append(h.gone, id) },
 		Self:         uninstall.SelfInfo{ExePath: filepath.Join(sb.Root, "Burrow", "Burrow.exe")},
-	})
+	}
+	for _, fn := range mutate {
+		fn(sb, &cfg)
+	}
+	h.mgr = uninstall.New(cfg)
 	t.Cleanup(func() { h.mgr.Shutdown() })
 	return h
 }
@@ -231,41 +244,100 @@ func TestNormalUninstallExactArgsAndRegistryDecides(t *testing.T) {
 	}
 }
 
-func TestExitCodeHintsAndCancelledLeftoversRule(t *testing.T) {
+func TestExitCodeHintsAndRegistryDecidesAfterWindow(t *testing.T) {
 	cases := []struct {
-		name       string
-		code       int
-		removeKey  bool
-		wantStatus string
-		leftovers  bool
+		name     string
+		code     int
+		remove   bool
+		wantHint string
+		wantWord string
 	}{
-		{"declined 1223", 1223, false, uninstall.StatusNeedsAdminDeclined, false},
-		{"cancelled 1602 present", 1602, false, uninstall.StatusCancelled, false},
-		{"cancelled 1602 but gone", 1602, true, uninstall.StatusGone, true},
-		{"restart 3010", 3010, false, uninstall.StatusRestartNeeded, false},
-		{"restart 1641", 1641, false, uninstall.StatusRestartNeeded, false},
-		{"failed other", 7, false, uninstall.StatusFailed, false},
+		{"declined 1223", 1223, false, "declined", "declined"},
+		{"cancelled 1602", 1602, false, "cancelled", "closed"},
+		{"cancelled 1602 but gone", 1602, true, "cancelled", "no longer"},
+		{"restart 3010", 3010, false, "restart-needed", "restart"},
+		{"restart 1641 but gone", 1641, true, "restart-needed", "restart"},
+		{"failed other", 7, false, "failed", "code 7"},
+		{"zero but gone", 0, true, "", "no longer"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
-			_, key, _ := h.startNormal("Hang App")
-			if c.removeKey {
+			_, key, _ := h.startNormal("Watch App")
+			if c.remove {
 				h.reg.DeleteKey(key)
 			}
 			h.launch.LastProcess().Exit(c.code)
-			st := h.waitStatus(c.wantStatus)
+			if c.remove {
+				st := h.waitStatus(uninstall.StatusGone)
+				if st.ExitCode == nil || *st.ExitCode != c.code {
+					t.Fatalf("exitCode = %v, want %d", st.ExitCode, c.code)
+				}
+				if st.Hint != c.wantHint {
+					t.Fatalf("hint = %q, want %q", st.Hint, c.wantHint)
+				}
+				if !strings.Contains(st.Message, c.wantWord) {
+					t.Fatalf("gone message = %q, want contains %q", st.Message, c.wantWord)
+				}
+				if !st.CanScanLeftovers {
+					t.Fatalf("gone state should allow leftovers: %+v", st)
+				}
+				return
+			}
+			st := h.waitStatus(uninstall.StatusChecking)
+			if c.wantHint != "" && st.Hint != c.wantHint {
+				t.Fatalf("hint while checking = %q, want %q", st.Hint, c.wantHint)
+			}
 			if st.ExitCode == nil || *st.ExitCode != c.code {
 				t.Fatalf("exitCode = %v, want %d", st.ExitCode, c.code)
 			}
-			if st.CanScanLeftovers != c.leftovers {
-				t.Fatalf("CanScanLeftovers = %v, want %v (state %+v)", st.CanScanLeftovers, c.leftovers, st)
+			// Registry still lists the app: the watch lasts the full window.
+			st = h.step(time.Minute)
+			if st.Status != uninstall.StatusChecking {
+				t.Fatalf("after 1m = %+v", st)
 			}
-			if c.code == 7 && !strings.Contains(st.Message, "7") {
-				t.Fatalf("failed message = %q", st.Message)
+			st = h.step(time.Minute + time.Second)
+			st = h.waitStatus(uninstall.StatusStillPresent)
+			if !st.CanCheckAgain || st.CanScanLeftovers || st.RegistryGone {
+				t.Fatalf("still-present state = %+v", st)
 			}
-			if c.wantStatus == uninstall.StatusNeedsAdminDeclined && !st.CanCheckAgain {
-				t.Fatal("declined state should offer Check again")
+			if !strings.Contains(st.Message, c.wantWord) {
+				t.Fatalf("still-present message = %q, want contains %q", st.Message, c.wantWord)
+			}
+			if st.Hint != c.wantHint {
+				t.Fatalf("hint = %q, want %q", st.Hint, c.wantHint)
+			}
+			if c.code == 7 {
+				if _, err := h.mgr.ScanLeftovers("registry:" + testRootHKLM + `\Watch App`); err == nil {
+					t.Fatal("leftovers must not be offered while still present")
+				}
+			}
+		})
+	}
+}
+
+func TestRegistryRemoved20sAfterNonZeroExitBecomesGone(t *testing.T) {
+	for _, code := range []int{1, 5, 1602, 1603, 1223, 3010} {
+		t.Run(fmt.Sprintf("code_%d", code), func(t *testing.T) {
+			h := newHarness(t)
+			app, key, _ := h.startNormal("Late Gone")
+			h.launch.LastProcess().Exit(code)
+			h.waitStatus(uninstall.StatusChecking)
+			st := h.step(20 * time.Second)
+			if st.Status != uninstall.StatusChecking || st.RegistryGone {
+				t.Fatalf("after 20s = %+v", st)
+			}
+			h.reg.DeleteKey(key)
+			st = h.step(time.Second)
+			st = h.waitStatus(uninstall.StatusGone)
+			if !st.RegistryGone || !st.CanScanLeftovers || st.Active {
+				t.Fatalf("gone state = %+v", st)
+			}
+			if code != 3010 && len(h.gone) != 1 {
+				t.Fatalf("OnGone = %v", h.gone)
+			}
+			if len(h.gone) != 1 || h.gone[0] != app.ID {
+				t.Fatalf("OnGone = %v, want %s", h.gone, app.ID)
 			}
 		})
 	}
@@ -430,7 +502,7 @@ func TestQuietOnlyMissingExeUNCShellRefused(t *testing.T) {
 func TestMsiFormUsesMsiexecWithoutAddedSwitches(t *testing.T) {
 	h := newHarness(t)
 	key := `HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{ABC-123}`
-	app := h.addEntry(key, "MSI App", "1.0", "Vendor", "", `MsiExec.exe /I{ABC-123}`, `MsiExec.exe /X{ABC-123} /qn`)
+	app := h.addEntry(key, "MSI App", "1.0", "Vendor", "", `MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}`, `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /qn`)
 	if _, err := h.mgr.StartUninstall(app.ID); err != nil {
 		t.Fatalf("StartUninstall: %v", err)
 	}
@@ -439,8 +511,8 @@ func TestMsiFormUsesMsiexecWithoutAddedSwitches(t *testing.T) {
 	if !strings.EqualFold(l.Target, wantExe) {
 		t.Fatalf("msi exe = %q, want %q", l.Target, wantExe)
 	}
-	if len(l.Args) != 1 || l.Args[0] != "/I{ABC-123}" {
-		t.Fatalf("msi args = %#v, want [/I{ABC-123}]", l.Args)
+	if len(l.Args) != 1 || l.Args[0] != "/I{12345678-1234-1234-1234-1234567890AB}" {
+		t.Fatalf("msi args = %#v, want [/I{12345678-1234-1234-1234-1234567890AB}]", l.Args)
 	}
 }
 
@@ -498,30 +570,45 @@ func TestSteamStoreBurrowHandovers(t *testing.T) {
 		t.Fatalf("store launches = %+v", ls)
 	}
 
-	// Burrow itself: refused by name, publisher, own folder and own exe.
+	// Burrow itself: each guard is isolated so removing any one of them
+	// (name, publisher, own folder path, own exe) would let the exe launch.
 	for _, kind := range []string{"name", "publisher", "path", "exe"} {
 		hb := newHarness(t)
-		exe := filepath.Join(hb.sb.Root, "Burrow", "Burrow.exe")
-		if err := hb.sb.WriteFile(exe, []byte("MZ"), 0o755); err != nil {
+		selfDir := filepath.Join(hb.sb.Root, "Programs", "BurrowSelf")
+		selfExe := filepath.Join(selfDir, "Burrow.exe")
+		if err := hb.sb.WriteFile(selfExe, []byte("MZ"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		name, pub, path, un := "Something", "Pub", "", `"`+exe+`"`
+		otherExe := hb.makeExe(filepath.Join("Programs", "OtherVendor", "un.exe"))
+		name, pub, path, un := "Something", "Pub", "", `"`+otherExe+`"`
 		switch kind {
 		case "name":
 			name = "Burrow"
 		case "publisher":
 			pub = "Burrow"
 		case "path":
-			path = filepath.Join(hb.sb.Root, "Burrow")
-			un = `"` + filepath.Join(hb.sb.Root, "Programs", "Other", "un.exe") + `"`
-			_ = hb.sb.WriteFile(filepath.Join(hb.sb.Root, "Programs", "Other", "un.exe"), []byte("MZ"), 0o755)
+			path = selfDir
+		case "exe":
+			un = `"` + selfExe + `"`
 		}
+		// Point Self at selfExe for this harness by rebuilding the manager.
+		hb.mgr.Shutdown()
+		var gone []string
+		hb.mgr = uninstall.New(uninstall.Config{
+			Registry: hb.reg, Launcher: hb.launch, Bin: hb.bin, Clock: hb.clk,
+			DataDir: filepath.Join(hb.sb.AppData, "Burrow"), AppData: hb.sb.AppData,
+			LocalAppData: hb.sb.LocalAppData, UserProfile: hb.sb.Home, WindowsDir: hb.winDir,
+			Env: hb.env, PollInterval: time.Second, PollWindow: 2 * time.Minute,
+			Guard: hb.sb.Guard, ListApps: func() []uninstall.ListedApp { return append([]uninstall.ListedApp{}, hb.listed...) },
+			OnGone: func(id string) { gone = append(gone, id) },
+			Self:   uninstall.SelfInfo{ExePath: selfExe},
+		})
 		app := hb.addEntry(testRootHKLM+`\X`, name, "1", pub, path, un, "")
 		if _, err := hb.mgr.StartUninstall(app.ID); err == nil || !strings.Contains(err.Error(), "itself") {
 			t.Fatalf("Burrow refusal (%s) err = %v", kind, err)
 		}
 		if len(hb.launch.Launches()) != 0 {
-			t.Fatalf("Burrow launched something: %+v", hb.launch.Launches())
+			t.Fatalf("Burrow launched something (%s): %+v", kind, hb.launch.Launches())
 		}
 	}
 }

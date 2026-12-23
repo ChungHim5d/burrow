@@ -47,6 +47,7 @@ type markerFile struct {
 	Name            string `json:"name"`
 	Key             string `json:"key"`
 	Kind            string `json:"kind"`
+	Publisher       string `json:"publisher"`
 	InstallLocation string `json:"installLocation"`
 	PID             int    `json:"pid"`
 	StartedAt       int64  `json:"startedAt"` // ms since epoch
@@ -59,6 +60,7 @@ type runState struct {
 	kind            string
 	status          string
 	message         string
+	hint            string
 	exitCode        *int
 	regGone         bool
 	startedAt       time.Time
@@ -204,7 +206,7 @@ func (m *Manager) loadMarker() {
 	}
 	m.run = &runState{
 		listed:          ListedApp{ID: mk.AppID, Name: mk.Name},
-		entry:           Entry{Key: mk.Key, DisplayName: mk.Name, Exists: true},
+		entry:           Entry{Key: mk.Key, DisplayName: mk.Name, Publisher: mk.Publisher, Exists: true},
 		kind:            kind,
 		status:          StatusInterrupted,
 		message:         msg,
@@ -245,6 +247,7 @@ func (m *Manager) stateLocked() StateView {
 		Name:         r.entry.DisplayName,
 		Kind:         r.kind,
 		Message:      r.message,
+		Hint:         r.hint,
 		RegistryGone: r.regGone,
 		StartedAt:    r.startedAt.UnixMilli(),
 		UpdatedAt:    r.updatedAt.UnixMilli(),
@@ -414,10 +417,11 @@ func (m *Manager) StartUninstall(appID string) (StateView, error) {
 		return m.GetState(), recycle.NewUserError("Windows could not start this app's uninstaller.")
 	}
 	cmd, perr := ParseUninstallCommand(entry.UninstallString, CommandContext{
-		Env:         m.cfg.Env,
-		WindowsDir:  m.cfg.WindowsDir,
-		FileExists:  m.fileExists,
-		IsFixedPath: m.cfg.FixedDrive,
+		Env:             m.cfg.Env,
+		WindowsDir:      m.cfg.WindowsDir,
+		InstallLocation: entry.InstallLocation,
+		FileExists:      m.fileExists,
+		IsFixedPath:     m.cfg.FixedDrive,
 	})
 	if perr != nil {
 		return m.GetState(), perr
@@ -443,6 +447,7 @@ func (m *Manager) StartUninstall(appID string) (StateView, error) {
 		Name:            entry.DisplayName,
 		Key:             key,
 		Kind:            KindRegistry,
+		Publisher:       entry.Publisher,
 		InstallLocation: entry.InstallLocation,
 		StartedAt:       now.UnixMilli(),
 		State:           "active",
@@ -517,7 +522,8 @@ func (m *Manager) startSteam(listed ListedApp, entry Entry, url string) (StateVi
 	}
 	mk := markerFile{
 		AppID: listed.ID, Name: entry.DisplayName, Key: entry.Key, Kind: KindSteam,
-		InstallLocation: entry.InstallLocation, StartedAt: now.UnixMilli(), State: "active",
+		Publisher: entry.Publisher, InstallLocation: entry.InstallLocation,
+		StartedAt: now.UnixMilli(), State: "active",
 	}
 	if err := m.writeMarker(mk); err != nil {
 		return m.GetState(), recycle.NewUserError("Burrow could not record the uninstall state, so nothing was started.")
@@ -593,6 +599,48 @@ func (m *Manager) finishLocked(r *runState, status, msg string) {
 	r.updatedAt = m.clock.Now()
 }
 
+// exitHint turns an exit code into a hint only: the registry decides the
+// final state. 1223 declined, 1602 cancelled, 3010/1641 restart needed, any
+// other non-zero code is a hint that the uninstaller failed; 0 has no hint.
+func exitHint(code int) (hint, sentence string) {
+	switch code {
+	case 0:
+		return "", ""
+	case ExitDeclined:
+		return "declined", "The administrator prompt was declined."
+	case ExitCancel:
+		return "cancelled", "The uninstaller was closed before it finished."
+	case ExitRestart, ExitRestart2:
+		return "restart-needed", "The uninstaller asked for a restart."
+	default:
+		return "failed", fmt.Sprintf("The uninstaller stopped with code %d.", code)
+	}
+}
+
+func stillPresentMessage(code int) string {
+	_, sentence := exitHint(code)
+	msg := "The app is still in Windows' list."
+	if sentence != "" {
+		msg += " " + sentence
+	}
+	return msg
+}
+
+func goneMessage(code int) string {
+	msg := "The app is no longer in Windows' list."
+	if code == ExitRestart || code == ExitRestart2 {
+		msg += " A restart is needed to finish."
+	}
+	return msg
+}
+
+func exitCodeOf(r *runState) int {
+	if r.exitCode == nil {
+		return 0
+	}
+	return *r.exitCode
+}
+
 func (m *Manager) handlePoll(r *runState) bool {
 	gone := m.readGone(r)
 	now := m.clock.Now()
@@ -607,19 +655,13 @@ func (m *Manager) handlePoll(r *runState) bool {
 	}
 	finishStatus := ""
 	msg := ""
-	restartExit := r.exitCode != nil && (*r.exitCode == ExitRestart || *r.exitCode == ExitRestart2)
 	switch {
 	case gone && (r.procExited || r.kind == KindSteam):
-		if restartExit {
-			finishStatus = StatusRestartNeeded
-			msg = "The app left Windows' list, but its uninstaller asked for a restart to finish."
+		finishStatus = StatusGone
+		if r.kind == KindSteam {
+			msg = "Steam removed the game from Windows' list."
 		} else {
-			finishStatus = StatusGone
-			if r.kind == KindSteam {
-				msg = "Steam removed the game from Windows' list."
-			} else {
-				msg = "The app is no longer in Windows' list."
-			}
+			msg = goneMessage(exitCodeOf(r))
 		}
 	case r.kind == KindSteam:
 		if now.Sub(r.startedAt) >= m.cfg.PollWindow {
@@ -629,7 +671,7 @@ func (m *Manager) handlePoll(r *runState) bool {
 	case r.procExited && r.status == StatusChecking:
 		if !now.Before(r.checkDeadline) {
 			finishStatus = StatusStillPresent
-			msg = "The app is still in Windows' list. Check again if the uninstaller is still working."
+			msg = stillPresentMessage(exitCodeOf(r))
 		}
 	}
 	if finishStatus == "" {
@@ -656,41 +698,28 @@ func (m *Manager) handleExit(r *runState, er exitResult) bool {
 	code := er.code
 	r.exitCode = &code
 	r.updatedAt = now
+	r.hint, _ = exitHint(code)
 	if gone {
 		r.regGone = true
 	}
-	finishStatus := ""
-	msg := ""
-	switch {
-	case code == ExitRestart || code == ExitRestart2:
-		finishStatus = StatusRestartNeeded
-		if gone {
-			msg = "The app left Windows' list. Its uninstaller asked for a restart to finish."
-		} else {
-			msg = "The uninstaller asked for a restart. Windows still lists the app; check again after restarting."
-		}
-	case gone:
-		finishStatus = StatusGone
-		msg = "The app is no longer in Windows' list."
-	case code == ExitDeclined:
-		finishStatus = StatusNeedsAdminDeclined
-		msg = "The administrator prompt was declined, so nothing was uninstalled."
-	case code == ExitCancel:
-		finishStatus = StatusCancelled
-		msg = "The uninstaller was closed without finishing. The app is still in Windows' list."
-	case code == 0:
-		r.status = StatusChecking
-		r.message = "The uninstaller closed. Burrow is still checking whether Windows removed the app."
-		r.checkDeadline = now.Add(m.cfg.PollWindow)
+	if gone {
+		// The registry decides: gone as soon as it says so, whatever the code.
+		m.finishLocked(r, StatusGone, goneMessage(code))
 		m.mu.Unlock()
-		return false
-	default:
-		finishStatus = StatusFailed
-		msg = fmt.Sprintf("The uninstaller stopped with code %d and the app is still in Windows' list.", code)
+		return true
 	}
-	m.finishLocked(r, finishStatus, msg)
+	// Every exit code keeps the 2-minute registry watch; the code only
+	// supplies the hint text. Check again is offered when the window ends.
+	_, sentence := exitHint(code)
+	if sentence == "" {
+		r.message = "The uninstaller closed. Burrow is still checking whether Windows removed the app."
+	} else {
+		r.message = sentence + " Burrow is still checking whether Windows removed the app."
+	}
+	r.status = StatusChecking
+	r.checkDeadline = now.Add(m.cfg.PollWindow)
 	m.mu.Unlock()
-	return true
+	return false
 }
 
 // CheckUninstallAgain re-reads the registry for the app Burrow last started;
@@ -734,11 +763,11 @@ func (m *Manager) CheckUninstallAgain(appID string) (StateView, error) {
 		if r.kind == KindSteam {
 			r.message = "Steam removed the game from Windows' list."
 		} else {
-			r.message = "The app is no longer in Windows' list."
+			r.message = goneMessage(exitCodeOf(r))
 		}
 	} else {
 		r.status = StatusStillPresent
-		r.message = "The app is still in Windows' list."
+		r.message = stillPresentMessage(exitCodeOf(r))
 	}
 	if gone && r.kind != KindStore && !r.onGoneFired {
 		r.onGoneFired = true
@@ -803,7 +832,7 @@ func (m *Manager) ScanLeftovers(appID string) (LeftoversView, error) {
 // ever deleted permanently. Double clicks are safe (single-flight, and ids
 // already moved in this scan return as moved without another move).
 func (m *Manager) MoveLeftoversToRecycleBin(appID string, itemIDs []string) (recycle.MoveResult, error) {
-	result := recycle.MoveResult{Moved: []recycle.MoveItemResult{}, Left: []recycle.MoveItemResult{}, Failed: []recycle.MoveItemResult{}}
+	result := recycle.MoveResult{Moved: []recycle.MoveItemResult{}, Left: []recycle.MoveItemResult{}, Failed: []recycle.MoveItemResult{}, Unconfirmed: []recycle.MoveItemResult{}}
 	appID = strings.TrimSpace(appID)
 
 	m.mu.Lock()
@@ -868,14 +897,19 @@ func (m *Manager) MoveLeftoversToRecycleBin(appID string, itemIDs []string) (rec
 			continue
 		}
 		if err := m.cfg.Bin.Move(c.item.Path); err != nil {
-			base.Reason = recycle.NotMoved(recycle.PlainReason(err))
-			result.Failed = append(result.Failed, base)
+			if recycle.IsUnconfirmed(err) {
+				base.Reason = recycle.NotConfirmed()
+				result.Unconfirmed = append(result.Unconfirmed, base)
+			} else {
+				base.Reason = recycle.NotMoved(recycle.PlainReason(err))
+				result.Failed = append(result.Failed, base)
+			}
 			continue
 		}
 		after, serr := m.cfg.FS.Snapshot(c.item.Path)
 		if serr != nil || after.Exists {
-			base.Reason = recycle.NotMoved("The Recycle Bin did not take it.")
-			result.Failed = append(result.Failed, base)
+			base.Reason = recycle.NotConfirmed()
+			result.Unconfirmed = append(result.Unconfirmed, base)
 			continue
 		}
 		m.mu.Lock()

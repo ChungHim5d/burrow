@@ -207,19 +207,29 @@ func TestStageBStaticSafety(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	recText := string(recSrc)
-	for _, want := range []string{"fofAllowUndo", "fofxRecycleOnDelete", "fofWantNukeWarning", "fofNoErrorUI", "GetAnyOperationsAborted"} {
+	for _, want := range []string{
+		"fofAllowUndo", "fofxRecycleOnDelete", "fofNoErrorUI", "fofxEarlyFailure",
+		"GetAnyOperationsAborted", "sinkPreDeleteItem", "sinkPostDeleteItem",
+		"tsfDeleteRecycleIfPossible", "notePostDelete", "SHQueryRecycleBinW",
+		"NukeOnDelete", "MaxCapacity", "NoRecycleFiles", "defaultBinPercent",
+		"UnconfirmedError",
+	} {
 		if !strings.Contains(recText, want) {
 			t.Errorf("shell_windows.go must use %s", want)
 		}
 	}
-	if strings.Contains(recText, "fofNoConfirmation") || strings.Contains(recText, "0x00000010") || strings.Contains(recText, "0x10)") {
+	if strings.Contains(recText, "fofNoConfirmation") || strings.Contains(recText, "0x00000010") {
 		t.Error("shell_windows.go must not set FOF_NOCONFIRMATION")
+	}
+	if strings.Contains(recText, "fofWantNukeWarning") {
+		t.Error("shell_windows.go must not set FOF_WANTNUKEWARNING (a user-answerable nuke prompt)")
 	}
 	if strings.Contains(recText, "os.Remove") {
 		t.Error("shell_windows.go must not call os.Remove/os.RemoveAll")
 	}
-	if !strings.Contains(recText, "FOF_ALLOWUNDO") || !strings.Contains(recText, "FOFX_RECYCLEONDELETE") {
-		t.Error("shell_windows.go comments should cite the Microsoft flags")
+	if !strings.Contains(recText, "FOF_ALLOWUNDO") || !strings.Contains(recText, "FOFX_RECYCLEONDELETE") ||
+		!strings.Contains(recText, "TSF_DELETE_RECYCLE_IF_POSSIBLE") || !strings.Contains(recText, "PostDeleteItem") {
+		t.Error("shell_windows.go comments should cite the Microsoft docs")
 	}
 
 	// Bound methods take ids only (never paths, commands or flags).

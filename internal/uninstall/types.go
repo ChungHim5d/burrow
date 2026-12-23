@@ -50,6 +50,7 @@ type StateView struct {
 	Name             string `json:"name"`
 	Kind             string `json:"kind"` // registry | steam | store
 	Message          string `json:"message"`
+	Hint             string `json:"hint,omitempty"` // declined | cancelled | restart-needed | failed
 	ExitCode         *int   `json:"exitCode"`
 	RegistryGone     bool   `json:"registryGone"`
 	CanScanLeftovers bool   `json:"canScanLeftovers"`

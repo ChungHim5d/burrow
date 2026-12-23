@@ -400,11 +400,12 @@ func TestLeftoversOtherAppOwnershipSharedNameAndFailClosed(t *testing.T) {
 	app, key := h.addLeftoverApp("SharedOwner", install, "sharedowner")
 	h.finishGone(app, key)
 
-	// Another installed app registers the same install folder: skip it.
+	// Another installed app registers a folder inside the install folder:
+	// skip it (overlap), without being an exact same-location reinstall.
 	other := testRootHKLM + `\Other App`
 	h.reg.Set(other, "DisplayName", "Other App")
 	h.reg.Set(other, "UninstallString", `"C:\Other\un.exe"`)
-	h.reg.Set(other, "InstallLocation", install)
+	h.reg.Set(other, "InstallLocation", filepath.Join(install, "child"))
 	view, err := h.mgr.ScanLeftovers(app.ID)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
@@ -424,17 +425,11 @@ func TestLeftoversOtherAppOwnershipSharedNameAndFailClosed(t *testing.T) {
 	h.reg.Set(same, "DisplayName", "SharedOwner")
 	h.reg.Set(same, "UninstallString", `"C:\Other\un.exe"`)
 	h.reg.Set(same, "InstallLocation", filepath.Join(h.sb.Root, "Programs", "Elsewhere"))
+	// Another live app with the same display name counts as the app being
+	// installed again: Burrow refuses to offer any leftovers at all.
 	view, err = h.mgr.ScanLeftovers(app.ID)
-	if err != nil {
-		t.Fatalf("scan shared: %v", err)
-	}
-	for _, it := range view.Items {
-		if it.Kind == "appdata-folder" {
-			t.Fatalf("exact-name folder shared by another app offered: %+v", it)
-		}
-	}
-	if len(view.Items) != 1 || !strings.EqualFold(view.Items[0].Path, install) {
-		t.Fatalf("items = %+v, want only install folder", view.Items)
+	if err == nil || len(view.Items) != 0 || !strings.Contains(err.Error(), "installed again") {
+		t.Fatalf("scan shared = %+v, %v, want installed-again refusal", view, err)
 	}
 
 	// Unreadable registry inventory: fail closed, offer nothing.
@@ -475,18 +470,22 @@ func TestLeftoversMoveFailuresPoisonIdempotentAndStale(t *testing.T) {
 	if len(res.Moved) != 1 || res.Moved[0].ID != instID {
 		t.Fatalf("moved = %+v", res.Moved)
 	}
-	if len(res.Failed) != 2 {
-		t.Fatalf("failed = %+v, want 2", res.Failed)
+	if len(res.Failed) != 1 || len(res.Unconfirmed) != 1 {
+		t.Fatalf("failed = %+v unconfirmed = %+v, want 1 each", res.Failed, res.Unconfirmed)
 	}
 	failedByID := map[string]string{}
 	for _, f := range res.Failed {
 		failedByID[f.ID] = f.Reason
 	}
+	unconfByID := map[string]string{}
+	for _, f := range res.Unconfirmed {
+		unconfByID[f.ID] = f.Reason
+	}
 	if failedByID[adID] != "Not moved: It is in use by another program." {
 		t.Fatalf("in-use reason = %q", failedByID[adID])
 	}
-	if failedByID[lfID] != "Not moved: The Recycle Bin did not take it." {
-		t.Fatalf("poison reason = %q", failedByID[lfID])
+	if unconfByID[lfID] != "Not confirmed: Windows reported it done but Burrow could not confirm it is in the Recycle Bin." {
+		t.Fatalf("unconfirmed reason = %q", unconfByID[lfID])
 	}
 	if _, err := os.Lstat(install); !os.IsNotExist(err) {
 		t.Fatal("moved folder still exists")
@@ -645,8 +644,8 @@ func TestLeftoversSnapshotChangesBeforeMove(t *testing.T) {
 		h.reg.Set(other, "DisplayName", "Name App")
 		h.reg.Set(other, "UninstallString", `"C:\Other\un.exe"`)
 		res, err := h.mgr.MoveLeftoversToRecycleBin(app.ID, []string{adID})
-		if err != nil || len(res.Left) != 1 || !strings.Contains(res.Left[0].Reason, "same name") {
-			t.Fatalf("shared-name move = %+v, %v", res, err)
+		if err != nil || len(res.Left) != 1 || !strings.Contains(res.Left[0].Reason, "installed again") {
+			t.Fatalf("shared-name (reinstalled) move = %+v, %v", res, err)
 		}
 	})
 }

@@ -22,6 +22,14 @@ func testCtx(existing ...string) CommandContext {
 				return `C:\TestWin`
 			case "PROGRAMFILES":
 				return `C:\Program Files`
+			case "PROGRAMFILES(X86)":
+				return `C:\Program Files (x86)`
+			case "PROGRAMW6432":
+				return `C:\Program Files`
+			case "PROGRAMDATA":
+				return `C:\ProgramData`
+			case "LOCALAPPDATA":
+				return `C:\Users\Test\AppData\Local`
 			}
 			return ""
 		},
@@ -46,12 +54,11 @@ func TestParseUninstallCommandAcceptedForms(t *testing.T) {
 			`C:\Program Files\My App\uninstall.exe`, []string{"/allusers"}},
 		{"unquoted whole exe", `C:\Program Files\My App\uninstall.exe`,
 			`C:\Program Files\My App\uninstall.exe`, nil},
-		{"msi /I form", `MsiExec.exe /I{ABC-DEF}`, `C:\TestWin\System32\msiexec.exe`, []string{"/I{ABC-DEF}"}},
-		{"msi /X form", `MsiExec.exe /X{ABC-DEF} /L*v "C:\Program Files\log file.txt"`,
-			`C:\TestWin\System32\msiexec.exe`, []string{"/X{ABC-DEF}", "/L*v", `C:\Program Files\log file.txt`}},
-		{"quoted msi", `"C:\TestWin\System32\msiexec.exe" /X{123}`, `C:\TestWin\System32\msiexec.exe`, []string{"/X{123}"}},
-		{"quoted bare msiexec", `"MsiExec.exe" /I{9}`, `C:\TestWin\System32\msiexec.exe`, []string{"/I{9}"}},
-		{"env expanded", `%ProgramFiles%\Foo\uninst.exe /s`, `C:\Program Files\Foo\uninst.exe`, []string{"/s"}},
+		{"msi /I form", `MsiExec.exe /I{12345678-1234-1234-1234-1234567890AB}`, `C:\TestWin\System32\msiexec.exe`, []string{"/I{12345678-1234-1234-1234-1234567890AB}"}},
+		{"msi /x lowercase form", `MsiExec.exe /x{ABCDEF01-2345-6789-ABCD-EF0123456789}`, `C:\TestWin\System32\msiexec.exe`, []string{"/x{ABCDEF01-2345-6789-ABCD-EF0123456789}"}},
+		{"quoted msi", `"C:\TestWin\System32\msiexec.exe" /X{ABCDEF01-2345-6789-ABCD-EF0123456789}`, `C:\TestWin\System32\msiexec.exe`, []string{"/X{ABCDEF01-2345-6789-ABCD-EF0123456789}"}},
+		{"quoted bare msiexec", `"MsiExec.exe" /I{00000000-0000-0000-0000-000000000001}`, `C:\TestWin\System32\msiexec.exe`, []string{"/I{00000000-0000-0000-0000-000000000001}"}},
+		{"env expanded", `%ProgramFiles%\Foo\uninst.exe /allusers`, `C:\Program Files\Foo\uninst.exe`, []string{"/allusers"}},
 		{"unicode path", `"C:\Program Files\音乐 应用\卸载.exe" --go`, `C:\Program Files\音乐 应用\卸载.exe`, []string{"--go"}},
 	}
 	for _, c := range cases {
@@ -97,8 +104,42 @@ func TestParseUninstallCommandRejections(t *testing.T) {
 		{"cmd shell", `C:\TestWin\System32\cmd.exe /c del`, testCtx(`C:\TestWin\System32\cmd.exe`), "shell"},
 		{"powershell", `C:\TestWin\System32\WindowsPowerShell\v1.0\powershell.exe -c x`, testCtx(`C:\TestWin\System32\WindowsPowerShell\v1.0\powershell.exe`), "shell"},
 		{"bat not exe", `"C:\App\setup.bat"`, testCtx(`C:\App\setup.bat`), "not an .exe"},
-		{"msi quiet", `MsiExec.exe /X{1} /qn`, testCtx(), "silently"},
-		{"msi passive", `MsiExec.exe /X{1} /passive`, testCtx(), "silently"},
+		{"msi quiet", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /qn`, testCtx(), "Windows Installer"},
+		{"msi passive", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /passive`, testCtx(), "Windows Installer"},
+		{"msi glued qn", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB}}/qn`, testCtx(), "Windows Installer"},
+		{"msi q", `MsiExec.exe /q /X{12345678-1234-1234-1234-1234567890AB}`, testCtx(), "Windows Installer"},
+		{"msi qn plus", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /qn+`, testCtx(), "Windows Installer"},
+		{"msi qb minus", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /qb-`, testCtx(), "Windows Installer"},
+		{"msi qr", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /qr`, testCtx(), "Windows Installer"},
+		{"msi quiet long", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /quiet`, testCtx(), "Windows Installer"},
+		{"msi extra switch", `MsiExec.exe /X{12345678-1234-1234-1234-1234567890AB} /L*v log.txt`, testCtx(), "Windows Installer"},
+		{"msi two args", `MsiExec.exe /I {12345678-1234-1234-1234-1234567890AB}`, testCtx(), "Windows Installer"},
+		{"msi no args", `MsiExec.exe`, testCtx(), "Windows Installer"},
+		{"msi bad guid", `MsiExec.exe /X{ABC-DEF}`, testCtx(), "Windows Installer"},
+		{"non-msi slash S", `"C:\Program Files\Foo\uninst.exe" /S`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi SILENT", `"C:\Program Files\Foo\uninst.exe" /SILENT`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi VERYSILENT", `"C:\Program Files\Foo\uninst.exe" /VERYSILENT`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi quiet", `"C:\Program Files\Foo\uninst.exe" --quiet`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi q", `"C:\Program Files\Foo\uninst.exe" /q`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi qn plus", `"C:\Program Files\Foo\uninst.exe" /qn+`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi dash s", `"C:\Program Files\Foo\uninst.exe" -s`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi silent dashdash", `"C:\Program Files\Foo\uninst.exe" --silent`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi norestart", `"C:\Program Files\Foo\uninst.exe" /norestart`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"non-msi glued quiet", `"C:\Program Files\Foo\uninst.exe" x}/quiet`, testCtx(`C:\Program Files\Foo\uninst.exe`), "silent"},
+		{"rundll32 absolute", `"C:\Program Files\Tools\rundll32.exe" foo.dll,Uninstall`, testCtx(`C:\Program Files\Tools\rundll32.exe`), "shell"},
+		{"reg absolute", `"C:\Program Files\Tools\reg.exe" delete HKCU\X`, testCtx(`C:\Program Files\Tools\reg.exe`), "shell"},
+		{"regsvr32 absolute", `"C:\Program Files\Tools\regsvr32.exe" /u x.dll`, testCtx(`C:\Program Files\Tools\regsvr32.exe`), "shell"},
+		{"curl absolute", `"C:\Program Files\Tools\curl.exe" http://x`, testCtx(`C:\Program Files\Tools\curl.exe`), "shell"},
+		{"certutil absolute", `"C:\Program Files\Tools\certutil.exe" -urlcache`, testCtx(`C:\Program Files\Tools\certutil.exe`), "shell"},
+		{"bitsadmin absolute", `"C:\Program Files\Tools\bitsadmin.exe" /transfer x`, testCtx(`C:\Program Files\Tools\bitsadmin.exe`), "shell"},
+		{"wmic absolute", `"C:\Program Files\Tools\wmic.exe" process call create x`, testCtx(`C:\Program Files\Tools\wmic.exe`), "shell"},
+		{"schtasks absolute", `"C:\Program Files\Tools\schtasks.exe" /run`, testCtx(`C:\Program Files\Tools\schtasks.exe`), "shell"},
+		{"sc absolute", `"C:\Program Files\Tools\sc.exe" delete x`, testCtx(`C:\Program Files\Tools\sc.exe`), "shell"},
+		{"net absolute", `"C:\Program Files\Tools\net.exe" stop x`, testCtx(`C:\Program Files\Tools\net.exe`), "shell"},
+		{"mshta absolute", `"C:\Program Files\Tools\mshta.exe" x.hta`, testCtx(`C:\Program Files\Tools\mshta.exe`), "shell"},
+		{"not in allowed location", `"C:\Temp\un.exe"`, CommandContext{Env: testCtx().Env, WindowsDir: `C:\TestWin`, FileExists: existsSet(`C:\Temp\un.exe`), IsFixedPath: func(string) bool { return true }}, "standard program folder"},
+		{"system32 tool not msiexec", `"C:\TestWin\System32\foo.exe" /x`, testCtx(`C:\TestWin\System32\foo.exe`), "standard program folder"},
+		{"outside windows msiexec", `"C:\Other\msiexec.exe" /X{12345678-1234-1234-1234-1234567890AB}`, CommandContext{Env: testCtx().Env, WindowsDir: `C:\TestWin`, FileExists: existsSet(`C:\Other\msiexec.exe`), IsFixedPath: func(string) bool { return true }}, "Windows Installer"},
 		{"missing env", `%NoSuchVar%\un.exe`, testCtx(`C:\App\un.exe`), "expand"},
 		{"env injects shell", `%Bad%\un.exe`, CommandContext{
 			Env:        func(k string) string { return `C:\App & calc` },
@@ -182,5 +223,46 @@ func TestEntryGoneRules(t *testing.T) {
 	}
 	if (Entry{Exists: true, DisplayName: "A", QuietUninstall: "x"}).Gone() {
 		t.Fatal("quiet-only entry is still listed")
+	}
+}
+
+func TestParseUninstallAllowedLocations(t *testing.T) {
+	cases := []string{
+		`C:\Program Files\Vendor\App\uninst.exe`,
+		`C:\Program Files (x86)\Vendor\App\uninst.exe`,
+		`C:\ProgramData\Vendor\App\uninst.exe`,
+		`C:\Users\Test\AppData\Local\Programs\App\uninst.exe`,
+		`C:\Users\Test\AppData\Local\Vendor\App\uninst.exe`,
+		`C:\TestWin\Installer\{guid}\uninst.exe`,
+	}
+	c := testCtx(cases...)
+	c.Env = func(k string) string {
+		switch strings.ToUpper(k) {
+		case "PROGRAMFILES", "PROGRAMW6432":
+			return `C:\Program Files`
+		case "PROGRAMFILES(X86)":
+			return `C:\Program Files (x86)`
+		case "PROGRAMDATA":
+			return `C:\ProgramData`
+		case "LOCALAPPDATA":
+			return `C:\Users\Test\AppData\Local`
+		}
+		return ""
+	}
+	c.WindowsDir = `C:\TestWin`
+	c.FileExists = existsSet(cases...)
+	for _, p := range cases {
+		if _, err := ParseUninstallCommand(`"`+p+`" /uninstall`, c); err != nil {
+			t.Errorf("allowed location %q refused: %v", p, err)
+		}
+	}
+	loc := `D:\Apps\My App`
+	exe := `D:\Apps\My App\bin\uninst.exe`
+	c2 := CommandContext{
+		Env: func(string) string { return "" }, WindowsDir: `C:\TestWin`,
+		InstallLocation: loc, FileExists: existsSet(exe), IsFixedPath: func(string) bool { return true },
+	}
+	if _, err := ParseUninstallCommand(`"`+exe+`" /x`, c2); err != nil {
+		t.Fatalf("install location exe refused: %v", err)
 	}
 }

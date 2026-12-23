@@ -94,8 +94,14 @@ func newStageBApp(t *testing.T) *stageBApp {
 		switch strings.ToUpper(k) {
 		case "SYSTEMROOT":
 			return s.winDir
-		case "PROGRAMFILES":
-			return filepath.Join(sb.Root, "Program Files")
+		case "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA":
+			return sb.Root
+		case "LOCALAPPDATA":
+			return sb.LocalAppData
+		case "APPDATA":
+			return sb.AppData
+		case "PUBLIC":
+			return ""
 		}
 		return os.Getenv(k)
 	}

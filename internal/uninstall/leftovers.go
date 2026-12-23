@@ -55,8 +55,10 @@ type leftoverScan struct {
 }
 
 type ownership struct {
-	installs []string // normalized lower-case install folders of other live entries
-	names    map[string]int
+	installs    []string // normalized lower-case install folders of other live entries
+	names       map[string]int
+	publishers  map[string]bool // exact lower-case Publisher values of installed/removed entries
+	reinstalled bool            // the app (key/name/InstallLocation) is registered again
 }
 
 const leftoverSource = "Burrow found"
@@ -80,9 +82,71 @@ var neverFolderNames = map[string]bool{
 	"$recycle.bin": true, "recovery": true, "perflogs": true, "boot": true,
 }
 
+// resolveReal resolves symlinks and junctions along every existing component
+// of p so folder comparisons use the real path, not the typed spelling.
+func resolveReal(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	abs = filepath.Clean(abs)
+	vol := filepath.VolumeName(abs)
+	rest := strings.TrimPrefix(abs[len(vol):], string(filepath.Separator))
+	cur := vol + string(filepath.Separator)
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		next := filepath.Join(cur, part)
+		for hops := 0; hops < 40; hops++ {
+			target, rerr := os.Readlink(next)
+			if rerr != nil {
+				break
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(next), target)
+			}
+			next = resolveRealShallow(target)
+		}
+		cur = next
+	}
+	return filepath.Clean(cur)
+}
+
+func resolveRealShallow(abs string) string {
+	abs = filepath.Clean(abs)
+	vol := filepath.VolumeName(abs)
+	rest := strings.TrimPrefix(abs[len(vol):], string(filepath.Separator))
+	cur := vol + string(filepath.Separator)
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		next := filepath.Join(cur, part)
+		if target, err := os.Readlink(next); err == nil {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(next), target)
+			}
+			next = filepath.Clean(target)
+		}
+		cur = next
+	}
+	return filepath.Clean(cur)
+}
+
+func resolvedLower(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(filepath.Clean(resolveReal(p)), `\`))
+}
+
 // normalizeFolder returns a safe absolute folder path or "" if it should never
 // be offered: drive roots, UNC/relative paths, links in spelling, ADS names,
-// Documents, ProgramData, Windows, Program Files roots and profile roots.
+// Documents, ProgramData, Windows, Program Files roots, profile roots,
+// %APPDATA%/%LOCALAPPDATA% or their parents (by resolved path), Public/Users
+// and Burrow's own folders.
 func (m *Manager) normalizeFolder(raw string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" || strings.ContainsAny(p, "\x00\"<>|?*") {
@@ -125,20 +189,50 @@ func (m *Manager) normalizeFolder(raw string) string {
 			return ""
 		}
 	}
-	low := strings.ToLower(clean)
-	// Never the user profile root or a shell folder directly inside it.
-	profile := m.normLower(m.cfg.UserProfile)
-	if profile != "" && low == profile {
-		return ""
+	lowRes := resolvedLower(clean)
+	// Never %APPDATA%/%LOCALAPPDATA% (or the user profile/Public) themselves,
+	// nor any parent/ancestor of them (resolved path comparison).
+	appdata := resolvedLower(m.cfg.AppData)
+	local := resolvedLower(m.cfg.LocalAppData)
+	profile := resolvedLower(m.cfg.UserProfile)
+	pub := resolvedLower(m.cfg.Env("PUBLIC"))
+	if pub == "" && profile != "" {
+		pub = strings.ToLower(filepath.Join(filepath.Dir(profile), "Public"))
 	}
-	// Never Burrow's own folders.
-	for _, own := range m.ownFolders() {
-		if low == own || strings.HasPrefix(low, own+`\`) {
+	exact := []string{appdata, local, profile, pub}
+	if profile != "" {
+		exact = append(exact, filepath.Dir(profile))
+	}
+	if appdata != "" {
+		exact = append(exact, filepath.Dir(appdata))
+	}
+	if local != "" {
+		exact = append(exact, filepath.Dir(local))
+	}
+	for _, sp := range exact {
+		if sp != "" && lowRes == sp {
 			return ""
 		}
 	}
-	// Program Files roots themselves are container names (last == program files)
-	// already rejected; subfolders are allowed.
+	for _, a := range []string{appdata, local, profile, pub} {
+		if a != "" && strings.HasPrefix(a, lowRes+`\`) {
+			return ""
+		}
+	}
+	// Keep the raw spelling out of AppData/LocalAppData/their parents too.
+	lowRaw := m.normLower(clean)
+	rawSpecials := []string{m.normLower(m.cfg.AppData), m.normLower(m.cfg.LocalAppData), m.normLower(m.cfg.UserProfile)}
+	for _, sp := range rawSpecials {
+		if sp != "" && (lowRaw == sp || filepath.Dir(sp) == lowRaw) {
+			return ""
+		}
+	}
+	// Never Burrow's own folders.
+	for _, own := range m.ownFolders() {
+		if lowRes == own || strings.HasPrefix(lowRes, own+`\`) || m.normLower(own) == lowRaw {
+			return ""
+		}
+	}
 	return clean
 }
 
@@ -201,14 +295,21 @@ func hasOverlap(p string, list []string) bool {
 	return false
 }
 
-// readOwnership reads every other registered uninstall entry. Any read error
-// makes the inventory incomplete so leftovers are not offered (fail closed).
-func (m *Manager) readOwnership(excludeKey string) (ownership, error) {
-	own := ownership{names: map[string]int{}}
+// readOwnership reads every registered uninstall entry. Any read error makes
+// the inventory incomplete so leftovers are not offered (fail closed). It
+// also detects a reinstall of the same app (key, display name or
+// InstallLocation registered again) and collects every Publisher value.
+func (m *Manager) readOwnership(excludeKey, removedName, removedInstall, removedPublisher string) (ownership, error) {
+	own := ownership{names: map[string]int{}, publishers: map[string]bool{}}
+	if pub := strings.ToLower(strings.TrimSpace(removedPublisher)); pub != "" {
+		own.publishers[pub] = true
+	}
 	reg := m.cfg.Registry
 	if reg == nil {
 		return own, recycle.NewUserError("Burrow could not read Windows' app list, so it won't offer leftovers.")
 	}
+	removedNameLow := strings.ToLower(strings.TrimSpace(removedName))
+	removedLoc := normInstall(removedInstall)
 	for _, root := range UninstallRoots {
 		subs, err := reg.SubKeys(root)
 		if err != nil {
@@ -216,15 +317,32 @@ func (m *Manager) readOwnership(excludeKey string) (ownership, error) {
 		}
 		for _, sub := range subs {
 			key := root + `\` + sub
-			if excludeKey != "" && strings.EqualFold(key, excludeKey) {
-				continue
-			}
 			e, rerr := ReadEntry(reg, key)
 			if rerr != nil {
 				return own, recycle.NewUserError("Burrow could not read Windows' app list, so it won't offer leftovers.")
 			}
-			if !e.Exists || e.Gone() {
+			if !e.Exists {
 				continue
+			}
+			if pub := strings.ToLower(strings.TrimSpace(e.Publisher)); pub != "" {
+				own.publishers[pub] = true
+			}
+			isExcluded := excludeKey != "" && strings.EqualFold(key, excludeKey)
+			if isExcluded {
+				if !e.Gone() {
+					own.reinstalled = true
+				}
+				continue
+			}
+			if e.Gone() {
+				continue
+			}
+			if removedNameLow != "" && strings.ToLower(strings.TrimSpace(e.DisplayName)) == removedNameLow {
+				own.reinstalled = true
+			}
+			loc := normInstall(e.InstallLocation)
+			if removedLoc != "" && loc == removedLoc {
+				own.reinstalled = true
 			}
 			if loc := m.normalizeFolder(e.InstallLocation); loc != "" {
 				own.installs = append(own.installs, strings.ToLower(loc))
@@ -237,6 +355,40 @@ func (m *Manager) readOwnership(excludeKey string) (ownership, error) {
 	return own, nil
 }
 
+// folderMatchesPublisher reports whether the folder's own name equals any
+// installed or removed entry's Publisher (exact, case-insensitive).
+func folderMatchesPublisher(path string, publishers map[string]bool) bool {
+	base := strings.ToLower(strings.TrimSpace(filepath.Base(filepath.Clean(path))))
+	return base != "" && publishers[base]
+}
+
+// isGamesContainer rejects install folders that are game libraries/containers
+// rather than one app's folder (Steam library roots, steamapps, Games).
+func (m *Manager) isGamesContainer(path string) bool {
+	low := strings.ToLower(filepath.Clean(path))
+	base := strings.ToLower(filepath.Base(low))
+	switch base {
+	case "games", "gog games", "steam", "steamapps", "steam library", "steamlibrary":
+		return true
+	}
+	if i := strings.Index(low, `\steamapps\`); i >= 0 {
+		rest := low[i+len(`\steamapps\`):]
+		parts := strings.Split(rest, `\`)
+		if len(parts) < 2 || parts[0] != "common" || parts[1] == "" {
+			return true
+		}
+	}
+	if m.cfg.FS != nil {
+		if snap, err := m.cfg.FS.Snapshot(filepath.Join(path, "steamapps")); err == nil && snap.Exists && snap.IsDir {
+			return true
+		}
+		if snap, err := m.cfg.FS.Snapshot(filepath.Join(path, "libraryfolder.vdf")); err == nil && snap.Exists && !snap.IsDir {
+			return true
+		}
+	}
+	return false
+}
+
 // scanLeftovers builds the candidate list. Caller holds m.mu (or is otherwise
 // the only writer) and the run is finished with the registry saying gone.
 func (m *Manager) scanLeftovers(r *runState) (LeftoversView, *leftoverScan, error) {
@@ -246,9 +398,12 @@ func (m *Manager) scanLeftovers(r *runState) (LeftoversView, *leftoverScan, erro
 	view := LeftoversView{AppID: r.listed.ID, AppName: r.entry.DisplayName, Items: []LeftoverItem{}}
 	now := m.clock.Now()
 	view.ScannedAt = now.UnixMilli()
-	own, err := m.readOwnership(r.entry.Key)
+	own, err := m.readOwnership(r.entry.Key, r.entry.DisplayName, r.installLocation, r.entry.Publisher)
 	if err != nil {
 		return view, nil, err
+	}
+	if own.reinstalled {
+		return view, nil, recycle.NewUserError("The app is installed again, so Burrow won't offer leftovers.")
 	}
 	scan := &leftoverScan{
 		appID: r.listed.ID, appName: r.entry.DisplayName,
@@ -261,7 +416,8 @@ func (m *Manager) scanLeftovers(r *runState) (LeftoversView, *leftoverScan, erro
 	// (i) registered install folder captured before launch.
 	if loc := m.normalizeFolder(r.installLocation); loc != "" {
 		scan.install = strings.ToLower(loc)
-		if !m.isBurrowPath(loc) && !hasOverlap(strings.ToLower(loc), own.installs) {
+		if !m.isBurrowPath(loc) && !hasOverlap(strings.ToLower(loc), own.installs) &&
+			!folderMatchesPublisher(loc, own.publishers) && !m.isGamesContainer(loc) {
 			if c, ok := m.makeCandidate(loc, "install-folder", "", scan.dispName, own, sharedName); ok {
 				m.addCandidate(scan, c, &view)
 			}
@@ -293,7 +449,7 @@ func (m *Manager) scanLeftovers(r *runState) (LeftoversView, *leftoverScan, erro
 					continue
 				}
 				loc := m.normalizeFolder(full)
-				if loc == "" || m.isBurrowPath(loc) || hasOverlap(strings.ToLower(loc), own.installs) {
+				if loc == "" || m.isBurrowPath(loc) || hasOverlap(strings.ToLower(loc), own.installs) || folderMatchesPublisher(loc, own.publishers) {
 					continue
 				}
 				if c, ok := m.makeCandidate(loc, "appdata-folder", rootClean, scan.dispName, own, sharedName); ok {
@@ -388,6 +544,12 @@ func (m *Manager) makeCandidate(path, kind, expectedDir, dispName string, own ow
 		count := tree.ItemCount
 		c.item.SizeBytes = &size
 		c.item.ItemCount = &count
+		// Recursive aggregate snapshot: file count, total size and newest
+		// mtime inside, computed without following links.
+		c.snapshot.TreeKnown = true
+		c.snapshot.FileCount = tree.FileCount
+		c.snapshot.TotalSize = tree.Size
+		c.snapshot.NewestUnixNano = tree.NewestUnixNano
 	}
 	return c, true
 }
@@ -413,6 +575,9 @@ func (m *Manager) recheckLeftover(c *leftoverCandidate, r *runState) string {
 	if loc == "" || !strings.EqualFold(loc, c.item.Path) || m.isBurrowPath(loc) {
 		return "It is no longer in an allowed folder."
 	}
+	if c.item.Kind == "install-folder" && m.isGamesContainer(loc) {
+		return "It is a games library or container folder."
+	}
 	if c.item.Kind == "appdata-folder" {
 		rootClean, ok := m.safeAppDataRoot(c.expectedDir)
 		if !ok || !strings.EqualFold(filepath.Dir(loc), rootClean) {
@@ -421,6 +586,17 @@ func (m *Manager) recheckLeftover(c *leftoverCandidate, r *runState) string {
 		if !strings.EqualFold(filepath.Base(loc), strings.TrimSpace(r.entry.DisplayName)) {
 			return "It no longer matches the app's name."
 		}
+	}
+	// Re-check the registry at move time: a reinstalled app owns these folders.
+	own, oerr := m.readOwnership(r.entry.Key, r.entry.DisplayName, r.installLocation, r.entry.Publisher)
+	if oerr != nil {
+		return "Burrow could not check Windows' app list."
+	}
+	if own.reinstalled {
+		return "The app is installed again."
+	}
+	if folderMatchesPublisher(loc, own.publishers) {
+		return "Its name matches an app publisher folder."
 	}
 	hasLink, err := m.cfg.FS.PathHasReparse(loc)
 	if err != nil || hasLink {
@@ -443,14 +619,14 @@ func (m *Manager) recheckLeftover(c *leftoverCandidate, r *runState) string {
 	if tree.HasReparse {
 		return "It contains a link, so Burrow left it alone."
 	}
+	// One snapshot comparison including root identity and the recursive
+	// aggregate (file count, total size, newest mtime).
+	now.TreeKnown = true
+	now.FileCount = tree.FileCount
+	now.TotalSize = tree.Size
+	now.NewestUnixNano = tree.NewestUnixNano
 	if !recycle.Same(now, c.snapshot) {
 		return "It changed since the scan."
-	}
-	// Ownership again: another app may have been installed since the scan, or
-	// the shared-name situation may have changed.
-	own, oerr := m.readOwnership(r.entry.Key)
-	if oerr != nil {
-		return "Burrow could not check which other apps use it."
 	}
 	low := strings.ToLower(loc)
 	if hasOverlap(low, own.installs) {
@@ -461,10 +637,6 @@ func (m *Manager) recheckLeftover(c *leftoverCandidate, r *runState) string {
 		if name != "" && own.names[name] > 0 {
 			return "Another installed app has the same name."
 		}
-	}
-	after, aerr := m.cfg.FS.Snapshot(loc)
-	if aerr != nil || !recycle.Same(after, c.snapshot) {
-		return "It changed while Burrow was checking it."
 	}
 	return ""
 }

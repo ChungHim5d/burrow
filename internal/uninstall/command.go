@@ -12,10 +12,11 @@ import (
 // CommandContext supplies everything ParseUninstallCommand needs; tests inject
 // a sandbox file lookup, environment and Windows directory.
 type CommandContext struct {
-	Env         func(string) string
-	WindowsDir  string
-	FileExists  func(path string) bool
-	IsFixedPath func(path string) bool
+	Env             func(string) string
+	WindowsDir      string
+	InstallLocation string
+	FileExists      func(path string) bool
+	IsFixedPath     func(path string) bool
 }
 
 // Command is a parsed executable + argument list. It is never a shell string.
@@ -31,18 +32,25 @@ var (
 	shellOps   = "&|<>;^`\r\n\x00"
 )
 
-// Shell interpreter names are never launched, even if a registry entry names
-// one as its uninstaller (that would be running a shell / command text).
+// Shell interpreters and Windows' built-in command-line tools are never
+// launched as an app uninstaller, even when a registry entry names one.
 var forbiddenExes = map[string]bool{
 	"cmd.exe": true, "powershell.exe": true, "pwsh.exe": true, "wscript.exe": true,
 	"cscript.exe": true, "mshta.exe": true, "conhost.exe": true, "bash.exe": true,
 	"sh.exe": true, "wsl.exe": true, "explorer.exe": true,
+	"rundll32.exe": true, "reg.exe": true, "regsvr32.exe": true, "curl.exe": true,
+	"certutil.exe": true, "bitsadmin.exe": true, "wmic.exe": true, "schtasks.exe": true,
+	"sc.exe": true, "net.exe": true, "net1.exe": true, "taskkill.exe": true,
+	"tasklist.exe": true, "regedit.exe": true, "msbuild.exe": true, "installutil.exe": true,
+	"regasm.exe": true, "regsvcs.exe": true, "odbcconf.exe": true, "ieexec.exe": true,
+	"hh.exe": true, "forfiles.exe": true,
 }
 
-var quietMsiArgs = map[string]bool{
-	"/qn": true, "-qn": true, "/quiet": true, "-quiet": true, "/qb": true, "-qb": true,
-	"/passive": true, "-passive": true,
-}
+// msiArgRe is the only Windows Installer argument Burrow runs: exactly the
+// normal maintenance/uninstall form /I{GUID} or /X{GUID}, with no other
+// switches, no glued arguments and no silent flags (/q*, /qb*, /qn+, /qr,
+// /passive, /quiet ...).
+var msiArgRe = regexp.MustCompile(`^/[IiXx]\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$`)
 
 // DetectSteam reports whether this entry belongs to Steam and returns the
 // canonical steam://uninstall/<id> URL. It matches a key named "Steam App <n>"
@@ -57,15 +65,120 @@ func DetectSteam(keyName, uninstallString string) (string, bool) {
 	return "", false
 }
 
-// IsMsiQuietArgs reports whether the arguments would run Windows Installer
-// silently. Burrow never adds these and refuses a normal command that already
-// only asks for a silent run.
-func IsMsiQuietArgs(exe string, args []string) bool {
-	if !strings.EqualFold(filepath.Base(exe), "msiexec.exe") {
+// LooksSilentArg reports whether one argument asks for a silent/quiet
+// uninstall (any case, glued or separate, slash or dash). Burrow does not add
+// silent switches and refuses a normal command that already asks for them.
+func LooksSilentArg(arg string) bool {
+	s := strings.ToLower(strings.TrimSpace(arg))
+	if s == "" {
 		return false
 	}
-	for _, a := range args {
-		if quietMsiArgs[strings.ToLower(strings.TrimSpace(a))] {
+	cands := []string{s}
+	for _, sep := range []string{"}", "=", ",", ";", "/"} {
+		if i := strings.LastIndex(s, sep); i >= 0 && i+1 < len(s) {
+			cands = append(cands, s[i+1:])
+		}
+	}
+	// A switch glued after a closing brace, e.g. "}/qn".
+	for i := 0; i < len(s); i++ {
+		if s[i] == '}' && i+1 < len(s) && (s[i+1] == '/' || s[i+1] == '-') {
+			cands = append(cands, s[i+1:])
+		}
+	}
+	for _, c := range cands {
+		c = strings.TrimLeft(c, "\"'")
+		if len(c) >= 2 && c[0] == '-' && c[1] == '-' {
+			c = c[2:]
+		}
+		if strings.HasPrefix(c, "-") || strings.HasPrefix(c, "/") {
+			c = c[1:]
+		}
+		if c == "" {
+			continue
+		}
+		switch {
+		case c == "s", c == "silent", c == "verysilent", c == "quiet", c == "q",
+			c == "passive", c == "norestart", c == "suppressmsgboxes", c == "qn", c == "qb", c == "qr":
+			return true
+		case strings.HasPrefix(c, "q"): // /q, /qn, /qn+, /qb-, /qb+, /qr, /quiet...
+			return true
+		case strings.HasPrefix(c, "silent"), strings.HasPrefix(c, "verysilent"),
+			strings.HasPrefix(c, "quiet"), strings.HasPrefix(c, "passive"),
+			strings.HasPrefix(c, "norestart"), strings.HasPrefix(c, "suppressmsgboxes"):
+			return true
+		case strings.HasPrefix(c, "s:"), strings.HasPrefix(c, "s="):
+			return true
+		}
+	}
+	return false
+}
+
+// isAllowedMsiexec reports whether exe is this Windows' msiexec.exe.
+func isAllowedMsiexec(exe string, ctx CommandContext) bool {
+	return strings.EqualFold(filepath.Clean(exe), filepath.Clean(msiexecPath(ctx)))
+}
+
+// allowedExeRoots lists the folders an uninstaller may live in: the app's own
+// registered InstallLocation tree, Program Files / Program Files (x86) /
+// ProgramW6432, ProgramData, the user's LOCALAPPDATA (per-user app folders
+// including LOCALAPPDATA\Programs) and the Windows Installer folder.
+func allowedExeRoots(ctx CommandContext) []string {
+	var roots []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		p = strings.ReplaceAll(p, "/", `\`)
+		if !driveAbsRe.MatchString(p) {
+			return
+		}
+		clean := filepath.Clean(p)
+		if len(clean) <= 3 { // a drive root is never an app folder
+			return
+		}
+		roots = append(roots, clean)
+	}
+	add(ctx.InstallLocation)
+	if ctx.Env != nil {
+		for _, k := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"} {
+			if v, ok := lookupEnv(ctx.Env, k); ok {
+				add(v)
+			}
+		}
+		for _, k := range []string{"LOCALAPPDATA", "WindowsDir"} {
+			_ = k
+		}
+		if v, ok := lookupEnv(ctx.Env, "LOCALAPPDATA"); ok {
+			add(v)
+		}
+	}
+	win := ctx.WindowsDir
+	if win == "" && ctx.Env != nil {
+		if v, ok := lookupEnv(ctx.Env, "SystemRoot"); ok {
+			win = v
+		}
+	}
+	if win == "" {
+		win = `C:\Windows`
+	}
+	add(filepath.Join(win, "Installer"))
+	// Standard folders on the exe's own drive as a fallback when env is empty.
+	if ctx.Env == nil {
+		// handled by caller-provided env in tests; nothing to add here
+	}
+	return roots
+}
+
+func underRoot(path, root string) bool {
+	p := strings.ToLower(filepath.Clean(path))
+	r := strings.ToLower(strings.TrimRight(filepath.Clean(root), `\`))
+	return len(p) > len(r) && strings.HasPrefix(p, r+`\`)
+}
+
+func exeLocationAllowed(exe string, ctx CommandContext) bool {
+	for _, root := range allowedExeRoots(ctx) {
+		if underRoot(exe, root) {
 			return true
 		}
 	}
@@ -174,14 +287,32 @@ func ParseUninstallCommand(raw string, ctx CommandContext) (Command, error) {
 	if err != nil {
 		return Command{}, recycle.NewUserError("This app's uninstall command has an unbalanced quote, so Burrow won't run it.")
 	}
-	if IsMsiQuietArgs(exe, args) {
-		return Command{}, recycle.NewUserError("This app's uninstall command asks Windows Installer to run silently, so Burrow won't run it.")
+	if forbiddenExes[strings.ToLower(filepath.Base(exe))] {
+		return Command{}, recycle.NewUserError("This app's uninstall command names a shell or Windows tool, so Burrow won't run it.")
+	}
+	isMsi := strings.EqualFold(filepath.Base(exe), "msiexec.exe")
+	if isMsi {
+		if !isAllowedMsiexec(exe, ctx) {
+			return Command{}, recycle.NewUserError("This app's uninstall command names a Windows Installer program outside the Windows folder, so Burrow won't run it.")
+		}
+		if len(args) != 1 || !msiArgRe.MatchString(args[0]) {
+			return Command{}, recycle.NewUserError("This app's uninstall command uses Windows Installer switches Burrow won't run except /I{GUID} or /X{GUID}, so it won't run it.")
+		}
+	} else {
+		for _, a := range args {
+			if LooksSilentArg(a) {
+				return Command{}, recycle.NewUserError("This app's uninstall command already asks for a silent uninstall, so Burrow won't run it.")
+			}
+		}
 	}
 	if ctx.IsFixedPath != nil && !ctx.IsFixedPath(exe) {
 		return Command{}, recycle.NewUserError("This app's uninstaller is not on a local fixed drive, so Burrow won't run it.")
 	}
 	if ctx.FileExists == nil || !ctx.FileExists(exe) {
 		return Command{}, recycle.NewUserError("Burrow could not find the uninstall program this app lists, so it won't run it.")
+	}
+	if !isMsi && !exeLocationAllowed(exe, ctx) {
+		return Command{}, recycle.NewUserError("This app's uninstaller is not in the app's own folder or a standard program folder, so Burrow won't run it.")
 	}
 	return Command{Exe: exe, Args: args}, nil
 }
