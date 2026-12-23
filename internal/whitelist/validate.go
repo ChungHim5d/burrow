@@ -12,6 +12,9 @@ type ValidateOptions struct {
 	FixedDrive func(letter string) bool
 	// Resolve follows symlinks and junctions down the existing parts of a path.
 	Resolve func(path string) (string, error)
+	// ProfileRoot is the user profile folder whose root is too broad to keep.
+	// Empty means the current %USERPROFILE%.
+	ProfileRoot string
 }
 
 func plainError(msg string) error { return &plainErr{msg: msg} }
@@ -26,6 +29,9 @@ func defaultOptions(opts ValidateOptions) ValidateOptions {
 	}
 	if opts.Resolve == nil {
 		opts.Resolve = DefaultResolve
+	}
+	if opts.ProfileRoot == "" {
+		opts.ProfileRoot = os.Getenv("USERPROFILE")
 	}
 	return opts
 }
@@ -120,10 +126,14 @@ func ValidatePath(line string, opts ValidateOptions) error {
 			return plainError("That path can't be kept: it is not a valid Windows path.")
 		}
 	}
+	if err := checkNotBroad(clean, segs, opts.ProfileRoot); err != nil {
+		return err
+	}
 	resolved, err := opts.Resolve(clean)
 	if err != nil {
 		return plainError("That path can't be kept: it could not be checked safely.")
 	}
+	resolved = strings.TrimRight(filepath.Clean(resolved), `\`)
 	rvol := filepath.VolumeName(resolved)
 	if len(rvol) != 2 || rvol[1] != ':' || !isDriveLetter(rvol[0]) {
 		return plainError("That path can't be kept: it leads through a link to another drive.")
@@ -133,6 +143,38 @@ func ValidatePath(line string, opts ValidateOptions) error {
 	}
 	if !opts.FixedDrive(strings.ToUpper(rvol[:1])) {
 		return plainError("That path can't be kept: it is not on a local fixed drive.")
+	}
+	// A junction or symlink anywhere in the path changes the resolved
+	// spelling. Burrow only keeps the exact path shown, never a linked alias.
+	if !strings.EqualFold(resolved, clean) {
+		return plainError("That path can't be kept: it goes through a link or junction.")
+	}
+	return nil
+}
+
+// checkNotBroad refuses roots that would protect whole system or profile
+// trees: drive roots (handled earlier), the Windows/Program Files/ProgramData
+// roots and their direct children, the Users root, every user profile root
+// and the current user's profile root.
+func checkNotBroad(clean string, segs []string, profileRoot string) error {
+	if len(segs) == 0 {
+		return plainError("That path can't be kept: keeping a whole drive is too broad.")
+	}
+	switch strings.ToLower(segs[0]) {
+	case "windows", "program files", "program files (x86)", "programdata":
+		if len(segs) <= 2 {
+			return plainError("That path can't be kept: a Windows, Program Files or ProgramData folder is too broad to keep.")
+		}
+	case "users":
+		if len(segs) <= 2 {
+			return plainError("That path can't be kept: a user profile folder is too broad to keep.")
+		}
+	}
+	if profileRoot != "" {
+		pr := strings.TrimRight(filepath.Clean(profileRoot), `\`)
+		if strings.EqualFold(clean, pr) {
+			return plainError("That path can't be kept: the user profile folder is too broad to keep.")
+		}
 	}
 	return nil
 }

@@ -22,10 +22,22 @@ func (a *App) cleanManager() *clean.Manager {
 			DataDir:       settings.DataDir(),
 			WindowsDrive:  a.windowsDrive,
 			FreeSpace:     clean.DefaultFreeSpace,
+			ProcessInfo:   clean.DefaultProcessInfo,
+			MoBusy:        a.cleanMoBusy,
+			MoPath:        func() (string, error) { return a.client.Path() },
 			Guard:         a.cleanGuard,
 		})
 	})
 	return a.cleanMgr
+}
+
+// cleanMoBusy reports another mo-affecting action that must block
+// ConfirmClean (an update replaces mo.exe while the clean would start).
+func (a *App) cleanMoBusy() (string, bool) {
+	if a.updateRunning() {
+		return "Mole is being updated. Wait for it to finish before running Clean.", true
+	}
+	return "", false
 }
 
 // cleanIsRunning reports whether a real clean is running, without creating

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ type harness struct {
 	freeAfter  int64
 	freeCalls  int
 	freeErr    bool
+	busy       bool
 }
 
 func newHarness(t *testing.T) *harness {
@@ -59,7 +61,14 @@ func newHarness(t *testing.T) *harness {
 			return h.freeAfter, nil
 		},
 		FixedDrive: func(letter string) bool { return letter == "C" },
-		Guard:      sb.Guard,
+		MoBusy: func() (string, bool) {
+			if h.busy {
+				return "Mole is being updated. Wait for it to finish before running Clean.", true
+			}
+			return "", false
+		},
+		MoPath: func() (string, error) { return sb.MoPath, nil },
+		Guard:  sb.Guard,
 	}
 	h.mgr = New(cfg)
 	return h
@@ -468,15 +477,19 @@ func TestStaleRunningMarkerShowsInterruptedOnce(t *testing.T) {
 	if m3.Interrupted() != nil {
 		t.Fatal("next launch must not show interrupted again")
 	}
-	// A marker whose process is still alive is not reported interrupted.
+	// A marker PID that is alive but is a different program (a reused PID) is
+	// stale: it must not hide the interruption notice.
 	alivePID := os.Getpid()
 	aliveData, _ := json.Marshal(markerFile{State: "running", StartTime: "2026-12-23T09:00:00Z", PID: alivePID})
 	if err := h.sb.WriteFile(markerPath, aliveData, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	m4 := New(h.mgr.cfg)
-	if m4.Interrupted() != nil {
-		t.Fatal("live pid must not be reported interrupted")
+	if m4.Interrupted() == nil || !strings.Contains(m4.Interrupted().Message, "interrupted") {
+		t.Fatalf("reused pid should show Interrupted, got %+v", m4.Interrupted())
+	}
+	if _, err := m4.PrepareClean(context.Background()); err != nil {
+		t.Fatalf("reused pid (different program) must not block a new preview: %v", err)
 	}
 	_ = os.Remove(markerPath)
 }
@@ -874,5 +887,391 @@ func TestFormatBytes(t *testing.T) {
 		if got := formatBytes(in); got != want {
 			t.Errorf("formatBytes(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestConfirmRefusesWhenWhitelistChangedOutside(t *testing.T) {
+	h := newHarness(t)
+	open := []string{"os", "os/exec"}
+	_ = open
+	// Case 1: content changed after the preview.
+	if err := h.sb.WriteFile(h.whitePath, []byte("# mine\nC:\\keep\\a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := h.mgr.PrepareClean(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sb.WriteFile(h.whitePath, []byte("# mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.mgr.ConfirmClean(st.Preview.ID); err == nil || !strings.Contains(err.Error(), "protected list changed") {
+		t.Fatalf("external edit confirm err = %v", err)
+	}
+	if len(h.sb.RealCalls()) != 0 {
+		t.Fatal("real clean ran with a changed protected list")
+	}
+	if gs := h.mgr.GetState(); gs.Phase != PhaseIdle || gs.Preview != nil {
+		t.Fatalf("preview should be invalidated: %+v", gs)
+	}
+	if _, err := h.mgr.ConfirmClean(st.Preview.ID); err == nil || !strings.Contains(err.Error(), "preview again") {
+		t.Fatalf("second confirm after external edit err = %v", err)
+	}
+	// A fresh preview then sees the new content and can be confirmed.
+	st2, err := h.mgr.PrepareClean(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.mgr.ConfirmClean(st2.Preview.ID); err != nil {
+		t.Fatalf("fresh preview confirm: %v", err)
+	}
+	h.waitRunDone(t)
+
+	// Case 2: whitelist absent at preview, created before confirm.
+	h2 := newHarness(t)
+	st3, err := h2.mgr.PrepareClean(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.sb.WriteFile(h2.whitePath, []byte("C:\\keep\\new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h2.mgr.ConfirmClean(st3.Preview.ID); err == nil || !strings.Contains(err.Error(), "protected list changed") {
+		t.Fatalf("created whitelist confirm err = %v", err)
+	}
+	if len(h2.sb.RealCalls()) != 0 {
+		t.Fatal("real clean ran after whitelist was created")
+	}
+
+	// Case 3: whitelist existed at preview, removed before confirm.
+	h3 := newHarness(t)
+	if err := h3.sb.WriteFile(h3.whitePath, []byte("C:\\keep\\a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st4, err := h3.mgr.PrepareClean(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h3.sb.Remove(h3.whitePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h3.mgr.ConfirmClean(st4.Preview.ID); err == nil || !strings.Contains(err.Error(), "protected list changed") {
+		t.Fatalf("removed whitelist confirm err = %v", err)
+	}
+}
+
+func writeMarkerFile(t *testing.T, h *harness, mk markerFile) string {
+	t.Helper()
+	if err := h.sb.MkdirAll(h.dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(h.dataDir, "clean-run.json")
+	data, err := json.Marshal(mk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sb.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestEarlierLiveMoBlocksNewClean(t *testing.T) {
+	h := newHarness(t)
+	pidFile := filepath.Join(h.sb.Root, "earlier.pid")
+	h.setMo(t, testsandbox.MoConfig{HangRealMs: 30000, PidFile: pidFile})
+	cmd := exec.Command(h.sb.MoPath, "clean")
+	cmd.Env = append(os.Environ(), h.sb.MoEnv()...)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start earlier fake mo: %v", err)
+	}
+	pid, err := h.sb.WaitForPID(pidFile)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		testsandbox.KillPID(pid)
+		_ = cmd.Wait()
+	})
+	info, err := DefaultProcessInfo(pid)
+	if err != nil {
+		t.Fatalf("ProcessInfo: %v", err)
+	}
+	markerPath := writeMarkerFile(t, h, markerFile{
+		State: "running", StartTime: "2026-12-23T09:00:00Z", PID: pid,
+		ImagePath: info.ImagePath, ProcessStart: info.StartTime.UTC().Format(time.RFC3339Nano),
+	})
+	beforeCalls := len(h.sb.Calls())
+	m2 := New(h.mgr.cfg)
+	if m2.Interrupted() != nil {
+		t.Fatalf("live earlier mo must block, not show interrupted: %+v", m2.Interrupted())
+	}
+	if st := m2.GetState(); !strings.Contains(st.Message, "A clean may still be running") {
+		t.Fatalf("state message = %q", st.Message)
+	}
+	if _, err := m2.PrepareClean(context.Background()); err == nil || !strings.Contains(err.Error(), "A clean may still be running") {
+		t.Fatalf("PrepareClean with live earlier mo err = %v", err)
+	}
+	if _, err := m2.ConfirmClean("p-any"); err == nil || !strings.Contains(err.Error(), "A clean may still be running") {
+		t.Fatalf("ConfirmClean with live earlier mo err = %v", err)
+	}
+	if len(h.sb.Calls()) != beforeCalls {
+		t.Fatalf("no mo command may run while an earlier clean is alive: %+v", h.sb.Calls()[beforeCalls:])
+	}
+	// Once the earlier process ends, the marker becomes an interruption notice
+	// and a fresh preview is allowed again.
+	testsandbox.KillPID(pid)
+	deadline := time.Now().Add(5 * time.Second)
+	for mole.ProcessAlive(pid) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := m2.PrepareClean(context.Background()); err != nil {
+		t.Fatalf("PrepareClean after earlier mo ended: %v", err)
+	}
+	if m2.Interrupted() == nil {
+		t.Fatal("ended earlier mo should now show Interrupted")
+	}
+	_ = markerPath
+}
+
+func TestReusedPidDifferentProgramOrStartIsStale(t *testing.T) {
+	h := newHarness(t)
+	cmd := exec.Command("ping", "-n", "30", "127.0.0.1")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("ping unavailable: %v", err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	info, err := DefaultProcessInfo(pid)
+	if err != nil {
+		t.Skipf("ProcessInfo on ping: %v", err)
+	}
+	markerPath := writeMarkerFile(t, h, markerFile{
+		State: "running", StartTime: "2026-12-23T09:00:00Z", PID: pid,
+		ImagePath:    h.sb.MoPath, // not ping.exe: a different program
+		ProcessStart: info.StartTime.UTC().Format(time.RFC3339Nano),
+	})
+	m := New(h.mgr.cfg)
+	if m.Interrupted() == nil || !strings.Contains(m.Interrupted().Message, "interrupted") {
+		t.Fatalf("different program with live pid should be stale interrupted: %+v", m.Interrupted())
+	}
+	if _, err := m.PrepareClean(context.Background()); err != nil {
+		t.Fatalf("stale different-program marker must not block: %v", err)
+	}
+	// Same image path but different start time: still stale.
+	markerPath = writeMarkerFile(t, h, markerFile{
+		State: "running", StartTime: "2026-12-23T09:00:00Z", PID: pid,
+		ImagePath: info.ImagePath, ProcessStart: "2000-01-01T00:00:00Z",
+	})
+	m2 := New(h.mgr.cfg)
+	if m2.Interrupted() == nil {
+		t.Fatal("start-time mismatch should be stale interrupted")
+	}
+	if _, err := m2.PrepareClean(context.Background()); err != nil {
+		t.Fatalf("start-time mismatch must not block: %v", err)
+	}
+	_ = markerPath
+}
+
+func TestClientLiveCleanProcessBlocksNewManager(t *testing.T) {
+	h := newHarness(t)
+	pidFile := filepath.Join(h.sb.Root, "pid")
+	release := filepath.Join(h.sb.Root, "release")
+	h.setMo(t, testsandbox.MoConfig{WaitReleaseFile: release, PidFile: pidFile})
+	done := make(chan mole.CleanRealResult, 1)
+	go func() { done <- h.client.CleanReal(nil, nil) }()
+	if _, err := h.sb.WaitForPID(pidFile); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o644) })
+	m2 := New(h.mgr.cfg)
+	// The earlier clean process was started by this app's client, not by a marker.
+	if _, err := m2.PrepareClean(context.Background()); err == nil || !strings.Contains(err.Error(), "A clean may still be running") {
+		t.Fatalf("PrepareClean with live client clean err = %v", err)
+	}
+	if _, err := m2.ConfirmClean("p-any"); err == nil || !strings.Contains(err.Error(), "A clean may still be running") {
+		t.Fatalf("ConfirmClean with live client clean err = %v", err)
+	}
+	if err := os.WriteFile(release, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake mo did not finish after release")
+	}
+	if _, err := m2.PrepareClean(context.Background()); err != nil {
+		t.Fatalf("PrepareClean after client clean ended: %v", err)
+	}
+}
+
+func TestCorruptOrUnreadableMarkerShowsUnknownInterrupted(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{"not json", []byte("{not json")},
+		{"empty", []byte{}},
+		{"nul", []byte{0, 0, 0}},
+		{"uppercase state", []byte(`{"state":"RUNNING","startTime":"x","pid":0}`)},
+		{"unknown state", []byte(`{"state":"weird","startTime":"x","pid":0}`)},
+		{"json null", []byte(`null`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if err := h.sb.MkdirAll(h.dataDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(h.dataDir, "clean-run.json")
+			if err := h.sb.WriteFile(p, tc.data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			m := New(h.mgr.cfg)
+			inter := m.Interrupted()
+			if inter == nil || !strings.Contains(inter.Message, "Interrupted or unknown") {
+				t.Fatalf("corrupt marker notice = %+v", inter)
+			}
+			if st := m.GetState(); st.Interrupted == nil {
+				t.Fatal("GetState must include Interrupted or unknown notice")
+			}
+			if err := m.AckInterrupted(); err != nil {
+				t.Fatalf("AckInterrupted: %v", err)
+			}
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Fatalf("corrupt marker should be cleared after ack: %v", err)
+			}
+			m2 := New(h.mgr.cfg)
+			if m2.Interrupted() != nil {
+				t.Fatal("notice should show once until acknowledged")
+			}
+		})
+	}
+}
+
+func TestConfirmBlockedWhileMoBusy(t *testing.T) {
+	h := newHarness(t)
+	st, err := h.mgr.PrepareClean(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.busy = true
+	if _, err := h.mgr.ConfirmClean(st.Preview.ID); err == nil || !strings.Contains(err.Error(), "being updated") {
+		t.Fatalf("ConfirmClean while update busy err = %v", err)
+	}
+	if len(h.sb.RealCalls()) != 0 {
+		t.Fatal("real clean started while a Mole update was running")
+	}
+	if gs := h.mgr.GetState(); gs.Phase != PhaseReady || gs.Preview == nil {
+		t.Fatalf("preview should stay valid when blocked by busy: %+v", gs)
+	}
+	h.busy = false
+	if _, err := h.mgr.ConfirmClean(st.Preview.ID); err != nil {
+		t.Fatalf("ConfirmClean after busy cleared: %v", err)
+	}
+	h.waitRunDone(t)
+}
+
+func TestKeepDuplicatesAlreadyPresentNoUndo(t *testing.T) {
+	h := newHarness(t)
+	p1, p2, p3 := fixturePaths(h)
+	orig := []byte("\xEF\xBB\xBF# mine\r\n" + p1 + "\r\n" + p2 + "\r\n")
+	if err := h.sb.WriteFile(h.whitePath, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	listAll := listText("Temporary files", p1, p2) + listText("Browser cache", p3)
+	outAfter := strings.Replace(defaultDryRunText, "  \x1b[0;33m○ \x1b[0mTemporary files \x1b[0;33m(2 items, 7.4MB dry)\x1b[0m\n", "", 1)
+	h.setMo(t, testsandbox.MoConfig{DryRunSteps: []testsandbox.DryRunStep{
+		{DryRunOutput: defaultDryRunText, CleanList: listAll},
+		{DryRunOutput: outAfter, CleanList: listText("Browser cache", p3)},
+	}})
+	ctx := context.Background()
+	st, err := h.mgr.PrepareClean(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemID := st.Preview.Sections[0].Items[0].ID
+	out, err := h.mgr.KeepItem(ctx, st.Preview.ID, itemID)
+	if err != nil {
+		t.Fatalf("KeepItem duplicate: %v", err)
+	}
+	if len(out.Added) != 0 || len(out.AlreadyInList) != 2 {
+		t.Fatalf("duplicate keep outcome = %+v", out)
+	}
+	data, _ := h.sb.ReadFile(h.whitePath)
+	if string(data) != string(orig) {
+		t.Fatalf("duplicate keep changed the file: %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(h.dataDir, "kept.json")); !os.IsNotExist(err) {
+		t.Fatalf("duplicate keep must not record an undoable entry: %v", err)
+	}
+	list, err := h.mgr.ListKept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Entries) != 2 {
+		t.Fatalf("kept list = %+v", list.Entries)
+	}
+	for _, e := range list.Entries {
+		if e.Source != "In the file" || e.CanUndo {
+			t.Fatalf("user duplicate must be read-only In the file: %+v", e)
+		}
+		if _, err := h.mgr.UndoKeep(e.ID); err == nil || !strings.Contains(err.Error(), "no longer in Burrow") {
+			t.Fatalf("UndoKeep on user line err = %v", err)
+		}
+	}
+	if data2, _ := h.sb.ReadFile(h.whitePath); string(data2) != string(orig) {
+		t.Fatalf("undo attempt on user line changed the file: %q", data2)
+	}
+}
+
+func TestKeepRefusesJunctionAndBroadPaths(t *testing.T) {
+	h := newHarness(t)
+	target := filepath.Join(h.sb.Root, "real-target")
+	link := filepath.Join(h.sb.Home, "AppData", "Local", "LinkedCache")
+	if err := h.sb.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.sb.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot create junction: %v %s", err, out)
+	}
+	linkedPath := filepath.Join(link, "cache")
+	out := "➤ Applications\n" +
+		"  ○ Linked cache (1 item, 1.0KB dry)\n" +
+		"  ○ Windows (1 item, 1.0KB dry)\n" +
+		strings.Repeat("=", 70) + "\n" +
+		"Dry run complete - no changes made\n" +
+		"Potential space: 2.0KB | Items: 2\n"
+	list := listText("Linked cache", linkedPath) + listText("Windows", `C:\Windows`)
+	h.setMo(t, testsandbox.MoConfig{DryRunOutput: out, CleanList: list})
+	ctx := context.Background()
+	st, err := h.mgr.PrepareClean(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var linkedID, winID string
+	for _, it := range st.Preview.Sections[0].Items {
+		switch it.Name {
+		case "Linked cache":
+			linkedID = it.ID
+		case "Windows":
+			winID = it.ID
+		}
+	}
+	if _, err := h.mgr.KeepItem(ctx, st.Preview.ID, linkedID); err == nil || !strings.Contains(err.Error(), "link or junction") {
+		t.Fatalf("junction keep err = %v", err)
+	}
+	if _, err := h.mgr.KeepItem(ctx, st.Preview.ID, winID); err == nil || !strings.Contains(err.Error(), "too broad") {
+		t.Fatalf("broad path keep err = %v", err)
+	}
+	if _, err := os.Stat(h.whitePath); !os.IsNotExist(err) {
+		t.Fatalf("refused keeps must not create the whitelist: %v", err)
 	}
 }

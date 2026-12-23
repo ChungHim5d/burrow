@@ -183,3 +183,49 @@ func TestParseCleanRealSentences(t *testing.T) {
 		t.Fatalf("mixed items = %+v", s.Items)
 	}
 }
+
+func TestCleanRealHangBeyondTwoSecondsWithControlledRelease(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	release := filepath.Join(dir, "release")
+	c := fakeClient(t, "clean-real-release", "MOLE_FAKE_PID="+pidFile, "MOLE_FAKE_RELEASE="+release)
+	c.Timeout = 50 * time.Millisecond
+	done := make(chan CleanRealResult, 1)
+	start := time.Now()
+	go func() { done <- c.CleanReal(nil, nil) }()
+	pid := waitForPID(t, pidFile)
+	// Hold for longer than a 2 s timeout-kill mutation, without sleeping past
+	// the controlled release: poll and fail immediately if mo exits early.
+	holdUntil := time.Now().Add(2300 * time.Millisecond)
+	for time.Now().Before(holdUntil) {
+		select {
+		case res := <-done:
+			t.Fatalf("real clean returned before release after %s: %+v", time.Since(start), res)
+		default:
+		}
+		if !processAlive(pid) {
+			t.Fatalf("fake mo %d was killed before release (a timeout or kill timer fired)", pid)
+		}
+		if !c.CleanRunning() {
+			t.Fatal("CleanRunning must stay true while mo cleans")
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if err := os.WriteFile(release, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-done:
+		if res.Err != nil || res.ExitCode != 0 {
+			t.Fatalf("after release: err=%v exit=%d", res.Err, res.ExitCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("real clean did not finish after release")
+	}
+	if elapsed := time.Since(start); elapsed < 2200*time.Millisecond {
+		t.Fatalf("real clean finished after %s; expected it to wait for release", elapsed)
+	}
+	if c.CleanRunning() {
+		t.Fatal("CleanRunning should be false after finish")
+	}
+}

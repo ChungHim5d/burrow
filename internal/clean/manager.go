@@ -6,6 +6,7 @@ package clean
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,14 @@ type Config struct {
 	FixedDrive    func(letter string) bool
 	ResolvePath   func(path string) (string, error)
 	ProcessAlive  func(pid int) bool
-	PreviewTTL    time.Duration
+	// ProcessInfo returns the image path and start time of a live process.
+	// Default is DefaultProcessInfo.
+	ProcessInfo func(pid int) (ProcessInfo, error)
+	// MoBusy reports another mo-affecting action in progress (e.g. an update).
+	MoBusy func() (message string, busy bool)
+	// MoPath returns the mo.exe path this app uses (legacy marker check).
+	MoPath     func() (string, error)
+	PreviewTTL time.Duration
 	// Guard, when set (tests), is called before every filesystem side effect
 	// of the Clean flow and must abort on paths outside the sandbox.
 	Guard func(op, path string) error
@@ -145,6 +153,7 @@ type previewState struct {
 	view         PreviewView
 	created      time.Time
 	expires      time.Time
+	fp           whitelistFingerprint
 	itemPaths    map[string][]string
 	sectionPaths map[string][]string
 	itemNames    map[string]string
@@ -152,9 +161,26 @@ type previewState struct {
 }
 
 type markerFile struct {
-	State     string `json:"state"` // running or done
-	StartTime string `json:"startTime"`
-	PID       int    `json:"pid"`
+	State        string `json:"state"` // running or done
+	StartTime    string `json:"startTime"`
+	PID          int    `json:"pid"`
+	ImagePath    string `json:"imagePath,omitempty"`
+	ProcessStart string `json:"processStart,omitempty"`
+}
+
+const stillRunningMsg = "A clean may still be running. Wait for it to finish before cleaning again."
+
+// whitelistFingerprint captures the protected list exactly as Mole will read
+// it so ConfirmClean can tell if it changed after the preview.
+type whitelistFingerprint struct {
+	Exists bool
+	Size   int64
+	SHA256 string
+	Err    string
+}
+
+type earlierState struct {
+	marker markerFile
 }
 
 // Manager owns the Clean flow for one app instance.
@@ -165,14 +191,16 @@ type Manager struct {
 	alive func(pid int) bool
 	store *whitelist.Store
 
-	flowMu sync.Mutex
-	mu     sync.Mutex
-	phase  string
-	prev   *previewState
-	run    *RunView
-	runAt  time.Time
-	inter  *InterruptedView
-	msg    string
+	flowMu   sync.Mutex
+	mu       sync.Mutex
+	phase    string
+	prev     *previewState
+	run      *RunView
+	runAt    time.Time
+	inter    *InterruptedView
+	msg      string
+	earlier  *earlierState
+	procInfo func(pid int) (ProcessInfo, error)
 }
 
 // New creates a Manager. If DataDir holds a stale "running" marker (Burrow
@@ -193,12 +221,16 @@ func New(cfg Config) *Manager {
 	if cfg.ResolvePath == nil {
 		cfg.ResolvePath = whitelist.DefaultResolve
 	}
+	if cfg.ProcessInfo == nil {
+		cfg.ProcessInfo = DefaultProcessInfo
+	}
 	m := &Manager{
-		cfg:   cfg,
-		now:   cfg.Now,
-		ttl:   cfg.PreviewTTL,
-		alive: cfg.ProcessAlive,
-		phase: PhaseIdle,
+		cfg:      cfg,
+		now:      cfg.Now,
+		ttl:      cfg.PreviewTTL,
+		alive:    cfg.ProcessAlive,
+		phase:    PhaseIdle,
+		procInfo: cfg.ProcessInfo,
 	}
 	m.store = &whitelist.Store{
 		File:      cfg.WhitelistPath,
@@ -231,28 +263,132 @@ func (m *Manager) loadMarker() {
 		return
 	}
 	p := m.markerPath()
-	if m.guard("read", p) != nil {
+	if err := m.guard("read", p); err != nil {
 		return
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		// An unreadable marker cannot prove the last clean finished.
+		m.inter = interruptedOrUnknown()
 		return
 	}
 	var mk markerFile
 	if err := json.Unmarshal(data, &mk); err != nil {
+		m.inter = interruptedOrUnknown()
 		return
 	}
-	if mk.State != "running" {
+	switch mk.State {
+	case "done":
 		return
+	case "running":
+		if m.markerStillRunning(mk) {
+			m.earlier = &earlierState{marker: mk}
+			m.msg = stillRunningMsg
+			return
+		}
+		m.inter = interruptedView(mk.StartTime)
+	default:
+		m.inter = interruptedOrUnknown()
 	}
-	if mk.PID > 0 && m.alive(mk.PID) {
-		// A clean with that process still alive: do not call it interrupted.
-		return
-	}
-	m.inter = &InterruptedView{
-		StartTime: mk.StartTime,
+}
+
+func interruptedView(start string) *InterruptedView {
+	return &InterruptedView{
+		StartTime: start,
 		Message:   "Clean was interrupted before it finished. Some files may have been removed. Check what is left, then preview again before cleaning.",
 	}
+}
+
+func interruptedOrUnknown() *InterruptedView {
+	return &InterruptedView{
+		Message: "Interrupted or unknown: a clean may have been running when Burrow last closed. Some files may have been removed. Check what is left, then preview again before cleaning.",
+	}
+}
+
+// markerStillRunning verifies the marker PID is alive AND is the same program
+// with the same start time; a reused PID belonging to another program is stale.
+func (m *Manager) markerStillRunning(mk markerFile) bool {
+	if mk.PID <= 0 {
+		return false
+	}
+	info, err := m.procInfo(mk.PID)
+	if err != nil {
+		return false
+	}
+	if mk.ImagePath != "" {
+		if !strings.EqualFold(filepath.Clean(info.ImagePath), filepath.Clean(mk.ImagePath)) {
+			return false
+		}
+	} else if m.cfg.MoPath != nil {
+		if p, perr := m.cfg.MoPath(); perr == nil && p != "" {
+			if !strings.EqualFold(filepath.Clean(info.ImagePath), filepath.Clean(p)) {
+				return false
+			}
+		}
+	}
+	if mk.ProcessStart != "" {
+		if info.StartTime.UTC().Format(time.RFC3339Nano) != mk.ProcessStart {
+			return false
+		}
+	}
+	return true
+}
+
+// blockedByEarlier reports whether an earlier mo clean is still running
+// (from the marker or this client), refreshing a stale marker to an
+// interruption notice when its process has ended.
+func (m *Manager) blockedByEarlier() bool {
+	m.mu.Lock()
+	earlier := m.earlier
+	m.mu.Unlock()
+	if earlier != nil {
+		if m.markerStillRunning(earlier.marker) {
+			m.mu.Lock()
+			m.msg = stillRunningMsg
+			m.mu.Unlock()
+			return true
+		}
+		m.mu.Lock()
+		if m.earlier != nil && m.earlier.marker.PID == earlier.marker.PID {
+			m.earlier = nil
+			if m.inter == nil {
+				m.inter = interruptedView(earlier.marker.StartTime)
+			}
+			if m.msg == stillRunningMsg {
+				m.msg = ""
+			}
+		}
+		m.mu.Unlock()
+	}
+	if m.cfg.Client != nil && m.cfg.Client.CleanRunning() {
+		m.mu.Lock()
+		m.msg = stillRunningMsg
+		m.mu.Unlock()
+		return true
+	}
+	return false
+}
+
+func (m *Manager) whitelistFingerprint() whitelistFingerprint {
+	p := m.cfg.WhitelistPath
+	if p == "" {
+		return whitelistFingerprint{Err: "no path"}
+	}
+	if err := m.guard("read", p); err != nil {
+		return whitelistFingerprint{Err: "guard"}
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return whitelistFingerprint{}
+		}
+		return whitelistFingerprint{Err: "unreadable"}
+	}
+	sum := sha256.Sum256(data)
+	return whitelistFingerprint{Exists: true, Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
 }
 
 func (m *Manager) writeMarker(mk markerFile) error {
@@ -370,6 +506,10 @@ func (m *Manager) runningLocked() bool {
 // PrepareClean runs a fresh mo clean --dry-run and returns the preview.
 // A second call while preparing or while a real clean runs is refused.
 func (m *Manager) PrepareClean(ctx context.Context) (StateView, error) {
+	// An earlier clean whose process is still alive blocks a new preview.
+	if m.blockedByEarlier() {
+		return m.GetState(), errors.New(stillRunningMsg)
+	}
 	// Refuse immediately (without waiting) when another preview or a real
 	// clean is already under way, so a double click starts only one command.
 	m.mu.Lock()
@@ -386,6 +526,9 @@ func (m *Manager) PrepareClean(ctx context.Context) (StateView, error) {
 	m.mu.Unlock()
 	m.flowMu.Lock()
 	defer m.flowMu.Unlock()
+	if m.blockedByEarlier() {
+		return m.GetState(), errors.New(stillRunningMsg)
+	}
 
 	m.mu.Lock()
 	if m.phase == PhaseRunning {
@@ -402,6 +545,7 @@ func (m *Manager) PrepareClean(ctx context.Context) (StateView, error) {
 	m.msg = ""
 	m.mu.Unlock()
 
+	fpBefore := m.whitelistFingerprint()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -427,7 +571,17 @@ func (m *Manager) PrepareClean(ctx context.Context) (StateView, error) {
 		m.mu.Unlock()
 		return st, errors.New("The preview could not be started. Preview again.")
 	}
+	// The protected list must not change while the preview is prepared.
+	if m.whitelistFingerprint() != fpBefore {
+		m.mu.Lock()
+		m.phase = PhaseIdle
+		m.prev = nil
+		st := m.stateLocked()
+		m.mu.Unlock()
+		return st, errors.New("Mole's protected list changed while the preview was being prepared. Preview again before running Clean.")
+	}
 	ps := buildPreview(res, id, now, now.Add(m.ttl))
+	ps.fp = fpBefore
 	m.mu.Lock()
 	m.prev = ps
 	m.phase = PhaseReady
@@ -596,6 +750,9 @@ func buildPreview(res mole.CleanResult, id string, created, expires time.Time) *
 // ConfirmClean is the only way to start a real clean. previewID must be the
 // latest, unexpired preview from this app instance, otherwise it refuses.
 func (m *Manager) ConfirmClean(previewID string) (StateView, error) {
+	if m.blockedByEarlier() {
+		return m.GetState(), errors.New(stillRunningMsg)
+	}
 	m.mu.Lock()
 	switch m.phase {
 	case PhasePreparing:
@@ -610,6 +767,17 @@ func (m *Manager) ConfirmClean(previewID string) (StateView, error) {
 	m.mu.Unlock()
 	m.flowMu.Lock()
 	defer m.flowMu.Unlock()
+	if m.blockedByEarlier() {
+		return m.GetState(), errors.New(stillRunningMsg)
+	}
+	if m.cfg.MoBusy != nil {
+		if msg, busy := m.cfg.MoBusy(); busy {
+			if msg == "" {
+				msg = "Mole is busy. Wait for it to finish before running Clean."
+			}
+			return m.GetState(), errors.New(msg)
+		}
+	}
 
 	now := m.now()
 	m.mu.Lock()
@@ -634,6 +802,16 @@ func (m *Manager) ConfirmClean(previewID string) (StateView, error) {
 		st := m.stateLocked()
 		m.mu.Unlock()
 		return st, errors.New("That preview has expired. Preview again before running Clean.")
+	}
+	// Any outside change to Mole's protected list since the preview means the
+	// preview no longer shows what Mole will clean: refuse and require a fresh
+	// preview.
+	if m.whitelistFingerprint() != m.prev.fp {
+		m.prev = nil
+		m.phase = PhaseIdle
+		st := m.stateLocked()
+		m.mu.Unlock()
+		return st, errors.New("Mole's protected list changed since the preview. Preview again before running Clean.")
 	}
 	ps := m.prev
 	startTime := now.Format(time.RFC3339)
@@ -687,6 +865,7 @@ func (m *Manager) measureFree() (int64, bool) {
 
 func (m *Manager) executeReal(ps *previewState, startTime string) {
 	before, beforeOK := m.measureFree()
+	runningMarker := markerFile{State: "running", StartTime: startTime}
 	res := m.cfg.Client.CleanReal(
 		func(pid int) {
 			m.mu.Lock()
@@ -694,7 +873,12 @@ func (m *Manager) executeReal(ps *previewState, startTime string) {
 				m.run.PID = pid
 			}
 			m.mu.Unlock()
-			_ = m.writeMarker(markerFile{State: "running", StartTime: startTime, PID: pid})
+			runningMarker.PID = pid
+			if info, err := m.procInfo(pid); err == nil {
+				runningMarker.ImagePath = info.ImagePath
+				runningMarker.ProcessStart = info.StartTime.UTC().Format(time.RFC3339Nano)
+			}
+			_ = m.writeMarker(runningMarker)
 		},
 		func(line string) {
 			// Only places Mole's own result lines report; never invented.
@@ -783,7 +967,9 @@ func (m *Manager) executeReal(ps *previewState, startTime string) {
 		}
 	}
 
-	_ = m.writeMarker(markerFile{State: "done", StartTime: startTime, PID: final.PID})
+	runningMarker.State = "done"
+	runningMarker.PID = final.PID
+	_ = m.writeMarker(runningMarker)
 
 	m.mu.Lock()
 	m.run = &final
@@ -925,7 +1111,7 @@ func (m *Manager) doKeep(ctx context.Context, ps *previewState, rawPaths []strin
 		}
 		return KeepOutcome{}, errors.New("Mole still lists those paths after adding them to the protected list, so nothing was changed.")
 	}
-	if _, err := m.store.RecordKept(res.Added, label, previewID, res.Backup); err != nil {
+	if _, err := m.store.RecordKept(res.Added, res.AddedIndexes, label, previewID, res.Backup); err != nil {
 		restore()
 		return KeepOutcome{}, errors.New("Burrow could not save the kept item, so the protected list was put back as it was.")
 	}
@@ -980,7 +1166,7 @@ func (m *Manager) UndoKeep(entryID string) (KeepOutcome, error) {
 	if !ok {
 		return KeepOutcome{}, errors.New("That kept item is no longer in Burrow's list.")
 	}
-	undo, err := m.store.UndoLine(entry.Line)
+	undo, err := m.store.UndoLine(entry.Line, entry.LineIndex)
 	if err != nil {
 		return KeepOutcome{}, err
 	}

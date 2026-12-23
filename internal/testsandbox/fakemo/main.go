@@ -20,19 +20,20 @@ type dryRunStep struct {
 }
 
 type config struct {
-	DryRunSteps   []dryRunStep `json:"dryRunSteps"`
-	DryRunOutput  string       `json:"dryRunOutput"`
-	CleanList     string       `json:"cleanList"`
-	DryRunExit    int          `json:"dryRunExit"`
-	HangDryRunMs  int          `json:"hangDryRunMs"`
-	RealRunOutput string       `json:"realRunOutput"`
-	RealExit      int          `json:"realExit"`
-	HangRealMs    int          `json:"hangRealMs"`
-	Garbage       bool         `json:"garbage"`
-	PidFile       string       `json:"pidFile"`
-	RealDelete    []string     `json:"realDelete"`
-	RealErrorOut  string       `json:"realErrorOut"`
-	DryRunCounter *int         `json:"dryRunCounter,omitempty"` // unused; kept JSON-compatible
+	DryRunSteps     []dryRunStep `json:"dryRunSteps"`
+	DryRunOutput    string       `json:"dryRunOutput"`
+	CleanList       string       `json:"cleanList"`
+	DryRunExit      int          `json:"dryRunExit"`
+	HangDryRunMs    int          `json:"hangDryRunMs"`
+	RealRunOutput   string       `json:"realRunOutput"`
+	RealExit        int          `json:"realExit"`
+	HangRealMs      int          `json:"hangRealMs"`
+	WaitReleaseFile string       `json:"waitReleaseFile,omitempty"`
+	Garbage         bool         `json:"garbage"`
+	PidFile         string       `json:"pidFile"`
+	RealDelete      []string     `json:"realDelete"`
+	RealErrorOut    string       `json:"realErrorOut"`
+	DryRunCounter   *int         `json:"dryRunCounter,omitempty"` // unused; kept JSON-compatible
 }
 
 type logEntry struct {
@@ -261,7 +262,20 @@ func main() {
 			os.Exit(99)
 		}
 	}
-	if cfg.HangRealMs > 0 {
+	if cfg.WaitReleaseFile != "" {
+		if !resolvesInside(root, cfg.WaitReleaseFile) {
+			fmt.Fprintln(os.Stderr, "fakemo: release path is outside the sandbox")
+			os.Exit(99)
+		}
+		writePID(cfg.PidFile)
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(cfg.WaitReleaseFile); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	} else if cfg.HangRealMs > 0 {
 		writePID(cfg.PidFile)
 		sleepMs(cfg.HangRealMs)
 	}

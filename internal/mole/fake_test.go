@@ -212,6 +212,27 @@ func runFake(mode string) int {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		fmt.Print("Cleanup complete\nRemoved: 1.0KB | Items: 1\n")
 		return 0
+	case "clean-real-release":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if pidFile := os.Getenv("MOLE_FAKE_PID"); pidFile != "" {
+			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o644)
+		}
+		release := os.Getenv("MOLE_FAKE_RELEASE")
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			if release == "" {
+				break
+			}
+			if _, err := os.Stat(release); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		fmt.Print("Cleanup complete\nRemoved: 1.0KB | Items: 1\n")
+		return 0
 	case "clean-dry-env":
 		if err := expectArgs("clean", "--dry-run"); err != nil {
 			fmt.Fprintln(os.Stderr, err)

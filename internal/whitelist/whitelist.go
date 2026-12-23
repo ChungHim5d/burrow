@@ -205,6 +205,7 @@ func (d Document) PatternLines() []string {
 type KeptEntry struct {
 	ID        string `json:"id"`
 	Line      string `json:"line"`
+	LineIndex int    `json:"lineIndex"` // position of our line when appended
 	AddedAt   string `json:"addedAt"`
 	Backup    string `json:"backup"`
 	Label     string `json:"label,omitempty"`
@@ -241,6 +242,7 @@ const BuiltinNote = "Mole also always protects places built into Mole itself, su
 // AddResult reports what AddKept changed.
 type AddResult struct {
 	Added          []string
+	AddedIndexes   []int // index in the file's lines of each added line
 	AlreadyPresent []string
 	Backup         string // backup file name under BackupDir, empty if none made
 	CreatedFile    bool   // file did not exist before this add
@@ -515,8 +517,12 @@ func (s *Store) AddKept(lines []string) (AddResult, error) {
 	if len(next.Lines) > 0 && !next.TrailingNewline {
 		next.TrailingNewline = true
 	}
+	firstNew := len(next.Lines)
 	next.Lines = append(append([]string{}, next.Lines...), toAdd...)
 	next.TrailingNewline = true
+	for i := range toAdd {
+		res.AddedIndexes = append(res.AddedIndexes, firstNew+i)
+	}
 	if err := s.writeAtomicBytes(next.Encode()); err != nil {
 		return AddResult{}, err
 	}
@@ -544,10 +550,13 @@ func (s *Store) AddKept(lines []string) (AddResult, error) {
 	return res, nil
 }
 
-// UndoLine removes exactly one occurrence (the last) of entry.Line from the
-// current file, leaving every other line, comment, edit and line ending as it
-// is. It never rewrites the file from a backup.
-func (s *Store) UndoLine(line string) (UndoResult, error) {
+// UndoLine removes exactly the occurrence Burrow added: at expectedIndex
+// (recorded when it appended the line) when that line still matches there,
+// otherwise the single matching line. If the same line appears more than once
+// and Burrow's recorded position no longer matches, it refuses rather than
+// remove a line the user may have added. It leaves every other line, comment,
+// edit and line ending as it is and never rewrites from a backup.
+func (s *Store) UndoLine(line string, expectedIndex int) (UndoResult, error) {
 	var res UndoResult
 	doc, original, err := s.readFile()
 	if err != nil {
@@ -556,15 +565,22 @@ func (s *Store) UndoLine(line string) (UndoResult, error) {
 	if !doc.Exists {
 		return res, nil
 	}
-	idx := -1
-	for i := len(doc.Lines) - 1; i >= 0; i-- {
-		if doc.Lines[i] == line {
-			idx = i
-			break
+	var matches []int
+	for i, l := range doc.Lines {
+		if l == line {
+			matches = append(matches, i)
 		}
 	}
-	if idx < 0 {
+	if len(matches) == 0 {
 		return res, nil
+	}
+	idx := -1
+	if expectedIndex >= 0 && expectedIndex < len(doc.Lines) && doc.Lines[expectedIndex] == line {
+		idx = expectedIndex
+	} else if len(matches) == 1 {
+		idx = matches[0]
+	} else {
+		return UndoResult{}, plainError("That line appears more than once in Mole's protected list file, so Burrow can't tell which one it added. Nothing was changed.")
 	}
 	name, err := s.backup(original)
 	if err != nil {
@@ -664,21 +680,27 @@ func (s *Store) writeKept(entries []KeptEntry) error {
 }
 
 // RecordKept appends one kept entry for each added line to kept.json.
-func (s *Store) RecordKept(added []string, label, previewID, backup string) ([]KeptEntry, error) {
+// indexes are the line positions returned by AddKept.
+func (s *Store) RecordKept(added []string, indexes []int, label, previewID, backup string) ([]KeptEntry, error) {
 	entries, err := s.ReadKept()
 	if err != nil {
 		return nil, err
 	}
 	now := s.now().Format(time.RFC3339)
 	var made []KeptEntry
-	for _, line := range added {
+	for i, line := range added {
 		var rnd [6]byte
 		if _, err := rand.Read(rnd[:]); err != nil {
 			return nil, WriteBlocked
 		}
+		pos := -1
+		if i < len(indexes) {
+			pos = indexes[i]
+		}
 		e := KeptEntry{
 			ID:        "k-" + hex.EncodeToString(rnd[:]),
 			Line:      line,
+			LineIndex: pos,
 			AddedAt:   now,
 			Backup:    backup,
 			Label:     label,

@@ -71,7 +71,7 @@ func TestAddAndUndoPreservesUserLinesAndEncoding(t *testing.T) {
 	if !bytes.Equal(bdata, []byte(userContent)) {
 		t.Fatal("backup does not match the original bytes")
 	}
-	entries, err := s.RecordKept(res.Added, "Sample Cache", "p1", res.Backup)
+	entries, err := s.RecordKept(res.Added, res.AddedIndexes, "Sample Cache", "p1", res.Backup)
 	if err != nil {
 		t.Fatalf("RecordKept: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestAddAndUndoPreservesUserLinesAndEncoding(t *testing.T) {
 	if err := sb.WriteFile(s.File, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	undo, err := s.UndoLine(line)
+	undo, err := s.UndoLine(line, res.AddedIndexes[0])
 	if err != nil || !undo.Removed || undo.Backup == "" {
 		t.Fatalf("UndoLine: %+v %v", undo, err)
 	}
@@ -157,7 +157,7 @@ func TestUndoGoneAndUserEdits(t *testing.T) {
 	if err := sb.WriteFile(s.File, []byte(strings.ReplaceAll(string(data), line, line+"-changed")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	undo, err := s.UndoLine(line)
+	undo, err := s.UndoLine(line, res.AddedIndexes[0])
 	if err != nil || undo.Removed {
 		t.Fatalf("undo of edited line = %+v %v, want gone", undo, err)
 	}
@@ -167,7 +167,7 @@ func TestUndoGoneAndUserEdits(t *testing.T) {
 	}
 	// Old entry is shown as not undoable.
 	s.Now = time.Now
-	if _, err := s.RecordKept([]string{line}, "x", "p", res.Backup); err != nil {
+	if _, err := s.RecordKept([]string{line}, []int{res.AddedIndexes[0]}, "x", "p", res.Backup); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := s.ListKept()
@@ -289,7 +289,7 @@ func TestReadOnlyHugeAndCorruptFilesRefused(t *testing.T) {
 	if data, _ := sb.ReadFile(s.File); len(data) != len(big) {
 		t.Fatal("huge file was modified")
 	}
-	if _, err := s.UndoLine("x"); err == nil {
+	if _, err := s.UndoLine("x", -1); err == nil {
 		t.Fatal("undo on huge file should be refused")
 	}
 	// ListKept warns instead of rewriting.
@@ -370,9 +370,10 @@ func TestJunctionPathAcceptedOnSameFixedDriveAndEscapeRefused(t *testing.T) {
 	if !strings.EqualFold(resolved, wantResolved) {
 		t.Fatalf("DefaultResolve(%q) = %q, want %q", p, resolved, wantResolved)
 	}
-	// Same fixed drive: the resolved path is still on C, so the path is fine.
-	if err := ValidatePath(filepath.Clean(p), opts); err != nil {
-		t.Fatalf("junction on same fixed drive rejected: %v", err)
+	// Any reparse point in the path is refused: the resolved spelling differs
+	// from the given path, so Burrow never writes a junction alias.
+	if err := ValidatePath(filepath.Clean(p), opts); err == nil || !strings.Contains(err.Error(), "link or junction") {
+		t.Fatalf("junction path err = %v, want link or junction refusal", err)
 	}
 	// A resolver that lands on another (non-fixed) drive is refused.
 	escOpts := opts
@@ -411,5 +412,102 @@ func TestRestoreAfterFailedVerification(t *testing.T) {
 	}
 	if _, err := os.Stat(s.File); !os.IsNotExist(err) {
 		t.Fatal("newly created whitelist should be removed on restore")
+	}
+}
+
+func TestBroadPathsRefused(t *testing.T) {
+	opts := ValidateOptions{
+		FixedDrive:  func(letter string) bool { return letter == "C" },
+		ProfileRoot: `C:\Profiles\me`,
+	}
+	bad := []string{
+		`C:\Users`, `C:\Users\demo`, `C:\Users\Other User`, `c:\users\demo`,
+		`C:\Windows`, `C:\Windows\System32`, `C:\Windows\SysWOW64`, `C:\Windows\Temp`,
+		`C:\Program Files`, `C:\Program Files\Common Files`, `C:\Program Files (x86)`,
+		`C:\Program Files (x86)\WindowsApps`, `C:\ProgramData`, `C:\ProgramData\Microsoft`,
+		`C:\Profiles\me`, `c:\profiles\me\\`,
+	}
+	for _, p := range bad {
+		p = strings.TrimRight(p, `\`)
+		err := ValidatePath(p, opts)
+		if err == nil || !strings.Contains(err.Error(), "too broad") {
+			t.Errorf("ValidatePath(%q) = %v, want too broad refusal", p, err)
+		}
+	}
+	good := []string{
+		`C:\Users\demo\AppData\Local\Temp`,
+		`C:\ProgramData\SomeApp\Cache`,
+		`C:\Program Files\SomeApp\Cache\file.tmp`,
+		`C:\Profiles\me\AppData\Local\Cache`,
+		`C:\Projects\keep-me`,
+	}
+	for _, p := range good {
+		if err := ValidatePath(p, opts); err != nil {
+			t.Errorf("ValidatePath(%q) = %v, want ok", p, err)
+		}
+	}
+	// The current user's profile root from the environment is refused too.
+	home := os.Getenv("USERPROFILE")
+	if home != "" {
+		if err := ValidatePath(home, ValidateOptions{FixedDrive: func(string) bool { return true }}); err == nil || !strings.Contains(err.Error(), "too broad") {
+			t.Errorf("current profile root %q: err = %v, want too broad", home, err)
+		}
+	}
+}
+
+func TestDuplicateLinesAddAndUndo(t *testing.T) {
+	sb := testsandbox.New(t)
+	s := newStore(t, sb)
+	p := cPath("Users", "demo", "Cache")
+	// The user's own line is already in the file (exact text).
+	orig := []byte("\xEF\xBB\xBF# mine\r\n" + p + "\r\n")
+	if err := sb.WriteFile(s.File, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.AddKept([]string{p})
+	if err != nil {
+		t.Fatalf("AddKept duplicate: %v", err)
+	}
+	if len(res.Added) != 0 || len(res.AlreadyPresent) != 1 || res.Backup != "" || len(res.AddedIndexes) != 0 {
+		t.Fatalf("duplicate add result = %+v", res)
+	}
+	if data, _ := sb.ReadFile(s.File); !bytes.Equal(data, orig) {
+		t.Fatalf("file changed by duplicate add: %q", data)
+	}
+
+	// Burrow adds a new line; the user later appends the identical line.
+	line := cPath("Users", "demo", "Other")
+	res2, err := s.AddKept([]string{line})
+	if err != nil || len(res2.Added) != 1 || len(res2.AddedIndexes) != 1 {
+		t.Fatalf("add: %+v %v", res2, err)
+	}
+	data, _ := sb.ReadFile(s.File)
+	userDup := append(append([]byte{}, data...), []byte(line+"\r\n")...)
+	if err := sb.WriteFile(s.File, userDup, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	undo, err := s.UndoLine(line, res2.AddedIndexes[0])
+	if err != nil || !undo.Removed {
+		t.Fatalf("undo with duplicate: %+v %v", undo, err)
+	}
+	after, _ := sb.ReadFile(s.File)
+	if strings.Count(string(after), line) != 1 {
+		t.Fatalf("after undo of duplicate = %q, want exactly the user's copy", after)
+	}
+	// Burrow's earlier copy was removed; the user's appended copy stays last.
+	if !strings.HasSuffix(string(after), line+"\r\n") {
+		t.Fatalf("remaining line should be the user's appended copy: %q", after)
+	}
+
+	// Ambiguous duplicates with a stale expected index: refuse, change nothing.
+	if err := sb.WriteFile(s.File, []byte("C:\\a\\b\r\nC:\\a\\b\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := sb.ReadFile(s.File)
+	if _, err := s.UndoLine(`C:\a\b`, 5); err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("ambiguous undo err = %v", err)
+	}
+	if now, _ := sb.ReadFile(s.File); !bytes.Equal(now, before) {
+		t.Fatal("ambiguous undo changed the file")
 	}
 }

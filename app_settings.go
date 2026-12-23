@@ -315,6 +315,12 @@ func (a *App) ChooseMoleLocation() (SettingsState, error) {
 	if err != nil {
 		return a.GetSettings(), errors.New("That file did not answer as Mole. Pick the mo.exe file from the folder where Mole is installed.")
 	}
+	// Re-check right before saving: a clean may have started while the file
+	// dialog or validation was in progress, and the mo path must not change
+	// underneath a running clean.
+	if a.cleanIsRunning() {
+		return a.GetSettings(), errors.New("Clean is running. Mole's location can't be changed until it finishes.")
+	}
 	cur := a.ensureSettingsLoaded()
 	cur.MolePath = path
 	a.settingsMu.Lock()

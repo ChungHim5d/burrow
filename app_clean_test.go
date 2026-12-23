@@ -292,3 +292,63 @@ func TestBoundCleanMethodsFlowAndInterrupted(t *testing.T) {
 		t.Fatalf("clean-run marker missing: %v", err)
 	}
 }
+
+func TestAppConfirmBlockedWhileUpdateBusy(t *testing.T) {
+	a, sb := newSandboxApp(t, testsandbox.MoConfig{HangRealMs: 300})
+	st, err := a.PrepareClean()
+	if err != nil {
+		t.Fatalf("PrepareClean: %v", err)
+	}
+	a.updateMu.Lock()
+	a.updateBusy = true
+	a.updateMu.Unlock()
+	if _, err := a.ConfirmClean(st.Preview.ID); err == nil || !strings.Contains(err.Error(), "being updated") {
+		t.Fatalf("ConfirmClean while update busy err = %v", err)
+	}
+	if len(sb.RealCalls()) != 0 {
+		t.Fatal("real clean started while a Mole update was busy")
+	}
+	if gs := a.GetCleanState(); gs.Phase != clean.PhaseReady || gs.Preview == nil {
+		t.Fatalf("preview should stay valid while busy: %+v", gs)
+	}
+	a.updateMu.Lock()
+	a.updateBusy = false
+	a.updateMu.Unlock()
+	if _, err := a.ConfirmClean(st.Preview.ID); err != nil {
+		t.Fatalf("ConfirmClean after update finished: %v", err)
+	}
+	waitAppRun(t, a)
+}
+
+func TestChooseMoleLocationRechecksCleanBeforeSaving(t *testing.T) {
+	a, sb := newSandboxApp(t, testsandbox.MoConfig{HangRealMs: 1000})
+	st, err := a.PrepareClean()
+	if err != nil {
+		t.Fatalf("PrepareClean: %v", err)
+	}
+	chosen := sb.Path("chosen", "mo.exe")
+	if err := sb.WriteFile(chosen, []byte("fake mo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.chooseFileFn = func(context.Context) (string, error) { return chosen, nil }
+	a.validateMoleFn = func(context.Context, string) error {
+		// A clean starts while the file dialog/validation is in progress.
+		if _, err := a.ConfirmClean(st.Preview.ID); err != nil {
+			t.Errorf("ConfirmClean inside validate: %v", err)
+		}
+		return nil
+	}
+	if _, err := a.ChooseMoleLocation(); err == nil || !strings.Contains(err.Error(), "Clean is running") {
+		t.Fatalf("ChooseMoleLocation during clean err = %v", err)
+	}
+	if saved := a.ensureSettingsLoaded().MolePath; saved != "" {
+		t.Fatalf("choose saved MolePath %q before checking clean running", saved)
+	}
+	if p, _ := a.client.Path(); p != sb.MoPath {
+		t.Fatalf("client mo path changed during clean: %q", p)
+	}
+	if len(a.GetSettings().Protected.Items) != 0 {
+		t.Fatal("unexpected protected list items")
+	}
+	waitAppRun(t, a)
+}
