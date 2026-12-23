@@ -12,14 +12,14 @@ import (
 	"Burrow/internal/update"
 )
 
-func TestInitKeepsDestructiveActionsOffAndUpdateEmpty(t *testing.T) {
+func TestInitEnablesCleanAndUninstallActions(t *testing.T) {
 	a := NewApp()
 	defer a.stopAll()
 	a.updateChecker = &update.Checker{} // no state file, no network
 	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	p := a.Init()
-	if p.Actions.Clean || p.Actions.Uninstall {
-		t.Fatalf("actions must stay false: %+v", p.Actions)
+	if !p.Actions.Clean || !p.Actions.Uninstall {
+		t.Fatalf("0.2.0 actions must be on: %+v", p.Actions)
 	}
 	if p.Update != nil {
 		t.Fatalf("update notice must be null when no check has run, got %v", p.Update)

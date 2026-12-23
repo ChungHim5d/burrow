@@ -28,9 +28,9 @@ const driveRoot = `C:\`
 // BurrowVersion is Burrow's own version, shown small in the sidebar. It must
 // match info.productVersion in wails.json (enforced by a test) so the
 // installer, exe and interface report the same number.
-const BurrowVersion = "0.1.0"
+const BurrowVersion = "0.2.0"
 
-// Actions keeps both destructive actions off in version 1.
+// Actions reports which destructive screens are available (0.2.0: both).
 type Actions struct {
 	Clean     bool `json:"clean"`
 	Uninstall bool `json:"uninstall"`
@@ -286,7 +286,7 @@ func (a *App) Init() InitPayload {
 	a.disk.SetDefaultDrive(s.DefaultDrive)
 	return InitPayload{
 		Now:              time.Now().Format("2006-01-02"),
-		Actions:          Actions{Clean: false, Uninstall: false},
+		Actions:          Actions{Clean: true, Uninstall: true},
 		Update:           a.cachedNotice(),
 		Disabled:         a.disabledScreens(),
 		BurrowVersion:    BurrowVersion,

@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.0 (2026-12-23)
+- 0.2.0 interface and connected actions: Clean preview with Keep this and undo, confirm dialog, real `mo clean` (no flags) with honest places/elapsed progress and a Done/partial/failed result, Old setup files tab moving old `.msi` files in Downloads to the Recycle Bin, uninstall flow with the app's own uninstaller and choose-your-own leftovers (install folders with likely personal files are not offered), Disk Largest files with Show in folder, live Protected places in Settings with Undo, interruption notice after a closed clean, and the Burrow 0.2.0 version.
+
 ## Unreleased
 - Approved design and project structure.
 - Wails v2 scaffold; app and window named "Burrow".

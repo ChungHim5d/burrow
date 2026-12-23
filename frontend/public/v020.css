@@ -1,0 +1,117 @@
+/* Burrow 0.2.0 additions. Loaded after styles.css and extra.css. Reuses their tokens; adds only new parts. */
+
+/* Calm amber for "needs a look" (not red): used by .callout.warn and the stepper's stopped dot */
+body { --warn: #8a5a00; --warn-bg: color-mix(in srgb, #d99a1e 14%, transparent); --warn-line: color-mix(in srgb, #d99a1e 38%, transparent); --ok: var(--acc); }
+[data-theme=dark] { --warn: #f2c66d; --warn-bg: color-mix(in srgb, #f2c66d 12%, transparent); --warn-line: color-mix(in srgb, #f2c66d 34%, transparent); }
+
+/* Clean list without tick boxes: chip, text, size, then a quiet "Keep this" */
+.row.nobox { cursor: default; }
+.row .keep { flex: none; height: 32px; padding: 0 14px; font-size: 13px; }
+.row.kept { opacity: .62; } .row.kept .big { text-decoration: line-through; text-decoration-thickness: 1px; }
+.row .sub { display: flex; flex-direction: column; margin: 12px 0 4px; }
+.row .sub > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; font-size: 13px; color: var(--mut); border-top: 1px solid var(--hair); }
+.row .sub .linkbtn { min-height: 28px; font-size: 13px; }
+.row .sub .num { margin-left: auto; }
+
+/* Head-right group: a quiet line plus a link-style action */
+.fresh { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; }
+.fresh .linkbtn { min-height: 28px; font-size: 13px; }
+
+/* Callout: a plain-words box inside the page (not a dialog). Neutral by default, amber when it needs a look */
+.callout { display: flex; gap: 12px; align-items: flex-start; padding: 14px 18px; border-radius: 18px; font-size: 14px; line-height: 1.45; background: color-mix(in srgb, var(--acc) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 24%, transparent); }
+.callout svg { flex: none; width: 18px; height: 18px; margin-top: 1px; fill: none; stroke: var(--acc); stroke-width: 1.4; }
+.callout.warn { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-line); } .callout.warn svg { stroke: var(--warn); }
+.callout b { font-weight: 500; } .callout p { margin: 4px 0 0; color: var(--mut); } .callout ul { margin: 6px 0 0; padding-left: 18px; color: var(--mut); } .callout li + li { margin-top: 2px; }
+
+/* Confirm dialog body */
+dialog.ask { width: 480px; }
+dialog.ask h2 { font-size: 24px; }
+dialog.ask .lead { margin: 10px 0 0; color: var(--mut); }
+dialog.ask .fact { margin: 18px 0 0; padding: 12px 16px; border-radius: 14px; font-weight: 500; background: color-mix(in srgb, var(--ink) 6%, transparent); box-shadow: inset 0 0 0 1px var(--hair); display: flex; gap: 10px; align-items: flex-start; }
+dialog.ask .fact svg { flex: none; width: 16px; height: 16px; margin-top: 2px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+dialog.ask .what { margin: 14px 0 0; padding: 0; list-style: none; font-size: 13.5px; color: var(--mut); }
+dialog.ask .what li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; } dialog.ask .what li + li { border-top: 1px solid var(--hair); }
+
+/* Busy panel: what is happening now, elapsed time, Cancel. No percentage. */
+.busy { padding: 30px 34px; display: flex; flex-direction: column; gap: 22px; }
+.busy .now { display: flex; align-items: center; gap: 14px; }
+.busy .now .spin { width: 18px; height: 18px; margin: 0; border-width: 2px; }
+.busy .bfoot { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 18px; border-top: 1px solid var(--hair); }
+.places { display: flex; flex-direction: column; } .places > div { display: flex; align-items: center; gap: 14px; min-height: 46px; border-bottom: 1px solid var(--hair); } .places > div:last-child { border: 0; }
+.places .mark { flex: none; width: 20px; height: 20px; display: grid; place-items: center; }
+.places .mark svg { width: 14px; height: 14px; fill: none; stroke: var(--acc); stroke-width: 2; }
+.places .mark i { width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.places .grow { flex: 1; min-width: 0; } .places .waiting { color: var(--mut); }
+@media (prefers-reduced-motion: no-preference) { .spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } }
+
+/* Stepper for multi-step flows (uninstall). Dots only; no fake progress. */
+.steps { display: flex; gap: 0; padding: 0; margin: 0; list-style: none; counter-reset: s; }
+.steps li { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--mut); }
+.steps li::before { content: ""; height: 4px; border-radius: 2px; background: var(--faint); margin-right: 6px; }
+.steps li.done::before, .steps li.now::before { background: var(--acc); }
+.steps li.stop::before { background: #d99a1e; }
+.steps li.now, .steps li.stop { color: var(--ink); font-weight: 500; }
+
+/* Flow head: app icon + title, used on the uninstall pages */
+.flowhead { display: flex; align-items: center; gap: 18px; }
+.flowhead h1 { font-size: clamp(34px, 3.8vw, 46px); }
+
+/* Choosable list (setup files, leftovers): tick boxes start empty */
+.pick { padding: 6px 30px; }
+.pick label { display: flex; align-items: center; gap: 16px; min-height: 64px; border-bottom: 1px solid var(--hair); cursor: pointer; }
+.pick label:last-child { border: 0; }
+.pick input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--acc); }
+.pick .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pick .num.big { flex: none; }
+.pick .lean { flex: none; }
+.ftile { flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; color: var(--acc); background: color-mix(in srgb, var(--acc) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--acc) 22%, transparent); text-transform: uppercase; }
+.listhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0 10px; border-bottom: 1px solid var(--hair); font-size: 13px; color: var(--mut); }
+.listhead .linkbtn { min-height: 24px; font-size: 13px; }
+.bottom { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.bottom > div { display: flex; gap: 12px; flex: none; }
+
+/* Largest files: scrolling list inside one panel, "Show in folder" on each row */
+.big-list { padding: 6px 14px; overflow: auto; min-height: 0; scrollbar-width: thin; }
+.frow { display: grid; grid-template-columns: 28px 36px minmax(0, 1fr) 84px auto; align-items: center; gap: 14px; min-height: 60px; padding: 0 16px; border-bottom: 1px solid var(--hair); }
+.frow:last-child { border: 0; }
+.frow .rank { font-size: 13px; color: var(--mut); text-align: right; }
+.frow .grow { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.frow .num { text-align: right; }
+.frow .pbtn { height: 34px; padding: 0 14px; font-size: 13px; }
+.diskbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: -14px; flex-wrap: wrap; }
+
+/* Settings > Protected places: rows with Undo */
+.prot { margin: 0; padding: 0; list-style: none; }
+.prot li { display: flex; align-items: center; gap: 14px; min-height: 58px; padding: 8px 0; border-bottom: 1px solid var(--hair); }
+.prot li .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.prot li .pbtn { height: 32px; padding: 0 14px; font-size: 13px; flex: none; }
+.prot li.gone { min-height: 50px; color: var(--mut); font-size: 13.5px; }
+.prot li.gone .linkbtn { min-height: 28px; font-size: 13px; flex: none; }
+.prot .empty { display: block; padding: 18px 0; color: var(--mut); font-size: 13.5px; }
+
+/* Result header icon: a calm tick or info mark beside the big number */
+.done-mark { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--acc) 15%, transparent); flex: none; }
+.done-mark svg { width: 20px; height: 20px; fill: none; stroke: var(--acc); stroke-width: 2; }
+.done-mark.warn { background: var(--warn-bg); } .done-mark.warn svg { stroke: var(--warn); }
+.result-head { display: flex; align-items: center; gap: 16px; }
+
+/* Segmented tabs at page level (Clean: Cleanup / Old setup files; Disk: Layers / Largest files) */
+.tabs { align-self: flex-start; margin-top: -14px; }
+
+@media (max-width: 1100px) {
+  .frow { grid-template-columns: 36px minmax(0, 1fr) 72px auto; gap: 12px; padding: 0 10px; } .frow .rank { display: none; }
+  .pick { padding: 4px 22px; } .busy { padding: 24px 26px; }
+  .flowhead h1 { font-size: 34px; }
+  .row .keep { padding: 0 12px; }
+}
+
+/* Primary action in the page head, with its one-line consequence underneath */
+.act { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; text-align: right; }
+.act > div { display: flex; gap: 12px; }
+.fresh { display: inline-flex; align-items: center; gap: 6px; flex-direction: row; }
+.fresh .linkbtn { min-height: 24px; }
+.head.nowrap { flex-wrap: nowrap; } .head.nowrap > div:first-child { flex: 1; min-width: 0; }
+.act.start { align-items: flex-start; text-align: left; flex-basis: 100%; }
+.path bdi { unicode-bidi: isolate; direction: ltr; }
+/* .glass sets position:relative, which would pin the dialog top-left; keep it centred */
+dialog.ask { position: fixed; inset: 0; margin: auto; height: fit-content; }

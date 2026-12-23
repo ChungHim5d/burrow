@@ -13,7 +13,10 @@
   const ui = {
     section: ALL_SECTIONS.includes(secParam) ? secParam : 'status',
     off: new Set(), cleanOpen: new Set(), folder: null, app: null, search: '', appListScroll: 0, appError: '', notice: '',
-    pickerOpen: false, resetConfirm: false, settingsMessage: '', settingsError: ''
+    pickerOpen: false, resetConfirm: false, settingsMessage: '', settingsError: '',
+    cleanTab: 'cleanup', cleanShowResult: false, cleanError: '', cleanKeepMsg: '', lastKept: null, setupSel: new Set(), setupResult: null,
+    modal: null, interruptMsg: null, appFlow: null, uninstallAppId: null, leftoverSel: new Set(), leftoverView: null, leftoverResult: null,
+    diskTab: 'layers', keptError: '', keptMsg: ''
   };
 
   // No sample data lives here: everything starts empty until the backend answers.
@@ -24,6 +27,11 @@
     settings: { theme: 'system', glass: true, start: 'status', defaultDrive: 'C', dailyCheck: true },
     settingsInfo: null,
     clean: [], cleanHeadline: { bytes: null, items: null }, cleanPlaces: 0,
+    cleanState: null, cleanRun: null, cleanPreviewId: '', cleanTotalText: 'Unknown', cleanTotalBytes: null, cleanPreviewAt: '',
+    setup: { loading: false, error: '', items: [], notice: '', scannedAt: 0 },
+    uninstallState: null, largest: { loading: false, error: '', files: [], loaded: false },
+    kept: { loading: false, error: '', data: null },
+    cleanInterrupted: null,
     drive: { path: 'C:\\', total: null, free: null },
     disk: {
       scanning: false, kind: '', targetName: '', startedAt: 0, error: '', cancelled: false, missing: false,
@@ -149,6 +157,7 @@
     applyIcon(k);
   }, true);
   const head = (title, text, right = '') => `<header class="head"><div><h1>${esc(title)}</h1><p>${esc(text)}</p></div>${right}</header>`;
+  const headNowrap = (title, text, right = '') => `<header class="head nowrap"><div><h1>${esc(title)}</h1><p>${esc(text)}</p></div>${right}</header>`;
   const btn = (label, action, cls = '', off = false, id = '') => `<button class="glass btn ${cls}" ${id ? `id="${id}"` : ''} data-do="${action}" ${off ? 'disabled' : ''}>${esc(label)}</button>`;
   const bar = pct => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>`;
   const elapsed = start => `<span class="mut small num" data-elapsed="${start || 0}">Elapsed 0:00</span>`;
@@ -176,6 +185,13 @@
   const TAGS = { windows: 'Windows', fixed: 'Fixed', usb: 'USB', network: 'Network' };
   const INFO = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg>';
   const usedPct = d => d.total != null && d.free != null && d.total > 0 ? (d.total - d.free) / d.total * 100 : 0;
+  const WARN = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l6.6 11.7H1.4z" stroke-linejoin="round"/><path d="M8 6.4v3.4M8 11.6v.1"/></svg>';
+  const TICK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const plural = (n, one, many) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
+  const fmtSizeOpt = (bytes, atLeast) => bytes == null ? 'Unknown' : (atLeast ? 'At least ' : '') + size(bytes);
+  const resultHead = (title, text, warn) => `<header class="head"><div><div class="result-head"><span class="done-mark ${warn ? 'warn' : ''}">${warn ? WARN : TICK}</span><h1>${esc(title)}</h1></div><p>${esc(text)}</p></div></header>`;
+  const askOpen = html => { const d = $('#ask'); if (!d) return; d.innerHTML = html; if (!d.open) d.showModal(); if (window.Glass) Glass.attach(document.body); };
+  const askClose = () => { const d = $('#ask'); if (d && d.open) d.close(); ui.modal = null; };
 
   function diskParts() {
     const k = D.disk, entries = k.entries || [];
@@ -278,33 +294,10 @@
         <table><thead><tr><th>Busiest right now</th><th style="width:18%">Memory</th><th style="width:18%">Processor</th></tr></thead><tbody>${procRows}</tbody></table>`;
     },
     clean() {
-      const H = D.cleanHeadline || {};
-      const total = H.bytes;
-      const tone = i => 'tone' + Math.min(i, 4);
-      const pick = window.CleanModel.summary(D.clean, ui.off, total, size);
-      const { headline, button: btnLabel, places } = pick;
-      const sub = `From ${places} ${places === 1 ? 'place' : 'places'}. Nothing is removed until you say so.`;
-      const bands = D.clean.map((c, i) => `<i class="${tone(i)} ${ui.off.has(i) ? 'off' : ''}" style="flex:${c.bytes != null ? c.bytes / 1024 ** 2 : 0.001} 1 0"></i>`).join('');
-      const items = n => `${n.toLocaleString('en-GB')} ${n === 1 ? 'item' : 'items'}`;
-      const fileLabel = f => {
-        const amt = f.bytes == null ? 'Unknown' : f.atLeast ? `At least ${size(f.bytes)}` : size(f.bytes);
-        const count = f.count != null ? (f.countAtLeast ? `at least ${items(f.count)}` : items(f.count)) : null;
-        return `${esc(f.name)} — ${amt}${count ? ` (${count})` : ''}`;
-      };
-      const rows = D.clean.map((c, i) => {
-        const open = ui.cleanOpen.has(i), details = c.files || [];
-        const amt = c.bytes == null ? 'Unknown' : c.atLeast ? `At least ${size(c.bytes)}` : size(c.bytes);
-        const countText = c.count != null ? (c.countAtLeast ? `at least ${items(c.count)}` : items(c.count)) : null;
-        const toggle = countText ? `Show details (${countText})` : 'Show details';
-        const detailsHtml = open ? `<span class="small mut" style="display:block;margin:12px 0 4px;line-height:1.65">${details.map(fileLabel).join('<br>') || 'No details listed.'}</span>` : '';
-        return `<div class="row ${tone(i)}${open ? ' open' : ''}"><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide details' : toggle}</span>${detailsHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
-      }).join('');
-      return head(headline, sub, `<span class="source">Checks Mole's own list of places, not whole drives.</span>`) +
-        `<div class="bands" aria-hidden="true">${bands}</div>
-        <section class="glass panel list">${rows}</section>
-        <footer class="between" style="align-items:center"><span class="mut">${D.actions.clean ? 'Cleaned files are deleted for good, not sent to the Recycle Bin.' : 'Preview only for now. Cleaning comes later.'}</span>${btn(btnLabel, 'clean', 'main', true)}</footer>`;
+      return cleanScreen();
     },
     disk() {
+      if (ui.diskTab === 'largest') return diskLargestScreen();
       const { k, entries, used, layers, pick } = diskParts();
       const dv = D.drive || {};
       const total = dv.total, free = dv.free;
@@ -350,27 +343,13 @@
       return head(free == null ? 'Free space Unknown' : size(free) + ' free', sub, tools) +
         (k.notice ? `<div class="notice" role="status">${INFO}<span>${esc(k.notice)}</span></div>` : '') +
         (meta.length ? `<p class="small mut" style="margin:-20px 0 0">${esc(meta.join(' · '))}</p>` : '') +
+        diskTabsHtml() +
         `<div class="cols"><section class="strata" id="strata" aria-label="What fills the drive"></section>
         <section class="glass panel detail" aria-live="polite">${detail}</section></div>`;
     },
     apps() {
-      const sc = D.appsScan || {};
-      const list = sortedApps(), max = (list[0] && list[0].size_bytes) || 1, pick = list.find(a => a.id === ui.app) || list[0] || null;
-      const detail = !pick ? '<section class="detail" style="padding:20px 0 0" aria-live="polite"><span class="mut">No app selected.</span></section>' : (() => {
-        const rows = [['Publisher', pick.publisher], ['Version', pick.version], ['Folder', pick.path]].map(([k, v]) => `<div class="between"><dt class="mut">${k}</dt><dd class="cut" title="${esc(v || '')}">${esc(v || 'Unknown')}</dd></div>`).join('');
-        const err = ui.appError ? `<p class="small mut" style="margin:14px 0 0">${esc(ui.appError)}</p>` : '';
-        return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><div class="detail-head">${icoSlot('app', pick.id, 112, 56, pick.name)}<h2>${esc(pick.name)}</h2></div><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}${err}</div></section>`;
-      })();
-      const notes = [];
-      if (!sc.scanning && sc.cancelled) notes.push('Listing cancelled.');
-      if (sc.hasList && sc.scannedAt) {
-        notes.push(sc.scanning || sc.fromCache ? `Showing the last saved list from ${fmtWhen(sc.scannedAt)}.` : `Scanned ${fmtWhen(sc.scannedAt)}.`);
-      }
-      const sub = 'Largest first. Choose one to see the details.' + (notes.length ? ' ' + notes.join(' ') : '');
-      const controls = sc.scanning ? elapsed(sc.startedAt) + btn('Cancel', 'cancel-apps', '', false, 'cancel-apps') : (sc.cancelled ? btn('Scan again', 'retry') : '');
-      const right = `<div style="display:flex;align-items:center;gap:12px">${controls}<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label></div>`;
-      return head(`${list.length} apps installed`, sub, right) +
-        `<div class="cols"><section class="glass panel list-frame"><div class="applist" id="applist">${appListHtml(ui.appListScroll)}</div></section>${detail}</div>`;
+      if (ui.appFlow === 'flow') return appFlowScreen();
+      return appsListScreen();
     },
     history() {
       const NAMES = { clean: 'Clean', purge: 'Project files', installer: 'Old installers', uninstall: 'Uninstall', optimize: 'Optimise' };
@@ -408,8 +387,7 @@
       const right = [
         panel('Mole', `<dl class="kv" style="padding-top:10px"><dt>Location</dt><dd class="cut path" title="${esc(mole.path || '')}">${esc(mole.path || 'Not found')}</dd><dt>Installed with</dt><dd>${esc(mole.install || 'Unknown')}</dd><dt>How</dt><dd>${esc(mole.found || 'Unknown')}</dd></dl>` +
           `<div class="set-row"><span class="small mut">Burrow looks for Mole on its own.</span><button class="pbtn" data-do="choose-mole">Choose another location…</button></div>`),
-        panel('Protected places', `<p class="small mut" style="margin:0 0 8px">Mole never cleans these. The list belongs to Mole, so it is shown here read-only. Mole also has built-in protected places that aren't listed here.</p><p class="small mut cut path" style="margin:0 0 12px" title="${esc(prot.file || '')}">${esc(prot.file || 'File location unknown')}</p><ul class="well">${(prot.items || []).length ? prot.items.map(p => `<li class="cut">${esc(p)}</li>`).join('') : `<li class="mut" style="list-style:none">No extra places yet</li>`}</ul>` +
-          row(`${(prot.items || []).length} places`, prot.exists ? 'Edit the file, then come back.' : 'No extra places yet', `<button class="pbtn" data-do="open-protected" ${prot.exists ? '' : 'disabled'}>Open the list file</button>`)),
+        protectedPanel(),
         panel('Data', row("Burrow's logs", 'Useful when something goes wrong.', `<button class="pbtn" data-do="open-logs">Open log folder</button>`) +
           (ui.resetConfirm ? `<div class="confirm" role="alertdialog" aria-label="Reset settings"><div><span class="med">Reset all settings?</span><span class="small mut" style="display:block;margin-top:3px">Theme, start page and drives go back to default.</span></div><div><button class="pbtn" data-do="reset-cancel">Cancel</button><button class="pbtn danger" data-do="reset">Reset</button></div></div>`
             : row('Reset settings', 'Back to how Burrow first started. Logs are kept.', `<button class="pbtn" data-do="reset-ask">Reset settings…</button>`))),
@@ -458,7 +436,7 @@
     }
     if (L.state === 'loading' || L.state === 'idle') return loadingFor(sec);
     if (L.state === 'empty') {
-      if (sec === 'clean') return states.empty('Nothing to tidy', 'Mole found nothing in its dry run.');
+      if (sec === 'clean') return screens.clean();
       if (sec === 'apps') return states.empty('No apps found', 'Mole did not list any installed apps.');
       return states.empty();
     }
@@ -557,6 +535,471 @@
         }));
       } catch (e) {}
     }
+  }
+
+
+  // ----- 0.2.0 screens and flows (Clean, Setup files, Uninstall/Leftovers, Largest files, Protected places) -----
+  function cleanTabs(active) {
+    return `<div class="seg tabs" role="tablist"><button role="tab" aria-pressed="${active === 'cleanup'}" data-do="clean-tab" data-tab="cleanup">Cleanup</button><button role="tab" aria-pressed="${active === 'setup'}" data-do="clean-tab" data-tab="setup">Old setup files</button></div>`;
+  }
+  function interruptCallout() {
+    if (!ui.interruptMsg) return '';
+    return `<div class="callout warn">${WARN}<div><b>Interrupted or unknown</b><p>${esc(ui.interruptMsg)}</p><button class="pbtn" data-do="ack-interrupted">OK</button></div></div>`;
+  }
+  function cleanTone(i) { return 'tone' + Math.min(i, 4); }
+  function cleanNothing() {
+    return head('Nothing to clean', 'Mole checked its list of places and found nothing worth removing right now.') +
+      `<div class="diskbar">${cleanTabs('cleanup')}<span class="fresh small mut">Checked just now · <button class="linkbtn" data-do="clean-refresh">Check again</button></span></div>` +
+      `<div class="state"><span class="done-mark">${TICK}</span><h2>All tidy</h2><span class="mut">Check again another day, or look at old setup files.</span>${btn('Check again', 'clean-refresh')}</div>`;
+  }
+  function cleanProgress(run) {
+    const started = Date.parse(run.startedAt) || Date.now();
+    const places = run.places || [];
+    const list = places.length
+      ? `<div class="places">${places.map(p => `<div><span class="mark">${TICK}</span><span class="grow">${esc(p)}</span></div>`).join('')}</div>`
+      : '<p class="small mut" style="margin:0">Places appear here as Mole reports them.</p>';
+    return head('Cleaning…', 'Mole is removing the files it listed. You can keep using your PC.') +
+      `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">Mole is cleaning</span><span class="small mut" style="display:block">This cannot be cancelled and Burrow stays open until Mole finishes.</span></div></div>${list}<div class="bfoot"><span>${elapsed(started)}</span><span class="small mut">No progress percentage is shown, only places Mole reports.</span></div></section>`;
+  }
+  function cleanResult(run) {
+    const failed = run.status !== 'ok';
+    const freedKnown = run.freedBytes != null;
+    const title = failed ? 'Cleaning stopped' : freedKnown ? `${size(run.freedBytes)} freed` : 'Clean finished';
+    const freedText = run.freedText || 'Unknown';
+    const sub = failed ? (run.error || 'Mole did not finish cleanly.') : (run.errorLines > 0 ? `${plural(run.errorLines, 'error line', 'error lines')} reported by Mole.` : freedText);
+    const places = run.places || [];
+    const list = places.length ? `<section class="glass panel list" style="padding:8px 30px"><div class="places">${places.map(p => `<div><span class="mark">${failed ? `<span style="color:var(--warn)">${WARN}</span>` : TICK}</span><span class="grow">${esc(p)}</span></div>`).join('')}</div></section>` : '';
+    const callout = failed ? `<div class="callout warn">${WARN}<div><b>${esc(run.error || 'Mole did not finish cleanly.')}</b>${run.errorLines ? `<p>Mole reported ${plural(run.errorLines, 'error line', 'error lines')}. Some items may not have been removed.</p>` : ''}</div></div>` : '';
+    const detail = `<div class="callout">${INFO}<div>${esc(freedText)}${run.summaryText && run.summaryText !== freedText ? `<p>${esc(run.summaryText)}</p>` : ''}<p>This run is saved to Mole's history.</p></div></div>`;
+    return resultHead(title, sub, failed) + callout + detail + list +
+      `<footer class="bottom"><span class="mut">Saved to History.</span><div>${btn('See History', 'history')}${btn('Done', 'clean-done', 'main')}</div></footer>`;
+  }
+  function cleanTotal() {
+    if (D.cleanTotalText && D.cleanTotalText !== 'Unknown') return { text: D.cleanTotalText, bytes: D.cleanTotalBytes };
+    if (D.cleanTotalBytes != null) return { text: size(D.cleanTotalBytes), bytes: D.cleanTotalBytes };
+    const secs = D.clean || [];
+    const known = secs.filter(c => c.bytes != null);
+    if (known.length) {
+      const sumBytes = sum(known, c => c.bytes);
+      const unknown = known.length < secs.length || known.some(c => c.atLeast);
+      return { text: (unknown && !(D.cleanTotalText || '').startsWith('At least') ? 'At least ' + size(sumBytes) : size(sumBytes)), bytes: sumBytes };
+    }
+    return { text: 'Unknown', bytes: null };
+  }
+  function cleanPreview(p) {
+    const sections = D.clean || [];
+    const totalText = cleanTotal().text;
+    const kept = ui.lastKept;
+    const bands = sections.map((c, i) => `<i class="${cleanTone(i)}" style="flex:${c.bytes != null ? c.bytes / 1024 ** 2 : 0.001} 1 0"></i>`).join('');
+    const rows = sections.map((c, i) => {
+      const open = ui.cleanOpen.has(c.id);
+      const items = c.items || [];
+      const countText = c.count != null ? (c.countAtLeast ? `at least ${c.count.toLocaleString('en-GB')} items` : plural(c.count, 'item', 'items')) : '';
+      const sub = open ? `<span class="sub small mut">${items.map(f => `<div><span class="cut">${esc(f.name)}</span><span class="num">${esc(fmtSizeOpt(f.bytes, f.atLeast))}${f.count != null ? ' · ' + f.count + (f.countAtLeast ? '+' : '') : ''}</span>${f.canKeep ? `<button class="linkbtn" data-do="keep-item" data-id="${esc(f.id)}">Keep this</button>` : `<span class="small mut" title="${esc(f.keepReason || '')}">${esc(f.keepReason || "Can't be kept here")}</span>`}</div>`).join('') || '<div>No details listed.</div>'}</span>` : '';
+      const keepTitle = c.canKeepSection ? 'Add all paths in this section to Mole\'s protected places' : (c.keepReason || '');
+      const keepBtn = c.canKeepSection ? `<button class="pbtn keep" data-do="keep-section" data-id="${esc(c.id)}" title="${esc(keepTitle)}">Keep this</button>` : '';
+      const sizeTxt = fmtSizeOpt(c.bytes, c.atLeast);
+      return `<div class="row nobox ${cleanTone(i)}${open ? ' open' : ''}"><span class="chip"></span><span class="grow" data-clean-open="${esc(c.id)}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note || '')}${c.note ? ' · ' : ''}${countText ? countText + ' · ' : ''}${open ? 'Hide details' : countText ? `Show details (${countText})` : 'Show details'}</span>${sub}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(sizeTxt)}</span>${keepBtn}</div>`;
+    }).join('');
+    const notice = kept ? `<div class="notice" role="status">${INFO}<span>${esc(kept.label || 'This place')} is now protected. <button class="linkbtn" data-do="undo-kept" data-id="${esc(kept.entryId)}">Undo</button> or manage it later in Settings › Protected places.</span></div>` : '';
+    const err = ui.cleanError ? `<div class="callout warn">${WARN}<div>${esc(ui.cleanError)}</div></div>` : '';
+    const fresh = D.cleanPreviewAt ? `Fresh preview ${esc(fmtWhen(Date.parse(D.cleanPreviewAt) || Date.now()))}` : 'Checked just now';
+    return headNowrap(totalText === 'Unknown' ? 'How much can go is Unknown' : `${totalText} can go`,
+      `From ${plural(sections.length, 'place', 'places')}. Mole checks again right before cleaning.`,
+      `<div class="act"><div>${btn(`Clean ${totalText}…`, 'clean-ask', 'main', !sections.length)}</div><span class="small mut">Deleted for good, not sent to the Recycle Bin.</span></div>`) +
+      `<div class="diskbar">${cleanTabs('cleanup')}<span class="fresh small mut">${fresh} · <button class="linkbtn" data-do="clean-refresh">Check again</button></span></div>` +
+      interruptCallout() + notice + err +
+      `<div class="bands" aria-hidden="true">${bands}</div><section class="glass panel list">${rows}</section>`;
+  }
+  function setupView() {
+    const S = D.setup || { items: [], loading: false, error: '' };
+    const items = S.items || [];
+    const picked = items.filter(it => ui.setupSel.has(it.id));
+    if (ui.setupResult) {
+      const r = ui.setupResult, moved = r.moved || [], left = r.left || [], failed = r.failed || [], unc = r.unconfirmed || [];
+      const title = moved.length ? `${plural(moved.length, 'file', 'files')} moved to the Recycle Bin` : 'No files were moved to the Recycle Bin';
+      const list = [].concat(moved.map(i => ({ ...i, st: 'Moved' })), left.map(i => ({ ...i, st: i.reason || 'Left' })), failed.map(i => ({ ...i, st: i.reason || 'Failed' })), unc.map(i => ({ ...i, st: i.reason || 'Not confirmed' })));
+      return resultHead(title, 'Items moved to the Recycle Bin can be restored from there until it is emptied.', !moved.length) +
+        (list.length ? `<section class="glass panel pick"><div class="listhead"><span>Result</span></div>${list.map(i => `<label style="cursor:default"><span class="ftile">msi</span><span class="grow"><span class="med cut">${esc(i.name || i.path || '')}</span><span class="small mut cut">${esc(i.st)}</span></span><span class="num">${i.sizeBytes != null ? size(i.sizeBytes) : ''}</span></label>`).join('')}</section>` : '') +
+        `<footer class="bottom"><span class="mut">Saved to History.</span><div>${btn('Done', 'setup-done', 'main')}</div></footer>`;
+    }
+    const tabs = `<div class="diskbar">${cleanTabs('setup')}<span class="fresh small mut">${S.scannedAt ? 'Scanned ' + esc(fmtWhen(S.scannedAt)) : 'Checked just now'} · <button class="linkbtn" data-do="setup-refresh">Check again</button></span></div>`;
+    if (S.loading && !items.length) return head('Old setup files', 'Looking for old downloaded installers in Downloads.') + tabs + `<div class="state"><h2>Checking Downloads</h2><span class="mut">Only .msi files directly in Downloads that are at least 14 days old are listed.</span></div>`;
+    if (S.error) return head('Old setup files', 'Burrow could not read your Downloads folder.') + tabs + states.error(S.error);
+    if (!items.length) return head('No old setup files', 'Mole found no downloaded installers to tidy.') + tabs +
+      `<div class="state"><span class="done-mark">${TICK}</span><h2>Nothing to tidy here</h2><span class="mut">${esc(S.notice || 'Setup files you download later will show up here.')}</span>${btn('Check again', 'setup-refresh')}</div>`;
+    const knownTotal = items.every(it => it.size_bytes != null) ? sum(items, it => it.size_bytes) : null;
+    const pickedTotal = picked.every(it => it.size_bytes != null) ? sum(picked, it => it.size_bytes) : null;
+    const list = items.map(it => `<label><input type="checkbox" data-setup-id="${esc(it.id)}" ${ui.setupSel.has(it.id) ? 'checked' : ''} aria-label="${esc(it.name)}"><span class="ftile">msi</span><span class="grow"><span class="med cut">${esc(it.name)}</span><span class="small mut cut" title="${esc(it.path)}">${esc(it.path)} · ${it.modified_at ? esc(new Date(it.modified_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })) : 'Date Unknown'}</span></span><span class="big num">${it.size_bytes != null ? size(it.size_bytes) : 'Unknown'}</span></label>`).join('');
+    return headNowrap(knownTotal == null ? `${plural(items.length, 'old setup file', 'old setup files')}` : `${size(knownTotal)} of setup files`,
+      `${plural(items.length, 'downloaded installer', 'downloaded installers')}. Nothing is chosen until you tick it.`,
+      `<div class="act"><div>${btn(picked.length ? `Move ${plural(picked.length, 'file', 'files')} to Recycle Bin…` : 'Move to Recycle Bin…', 'setup-ask', 'main', !picked.length)}</div><span class="small mut">Chosen files go to the Recycle Bin.</span></div>`) + tabs +
+      (S.notice ? `<div class="callout">${INFO}<div>${esc(S.notice)}</div></div>` : '') +
+      `<section class="glass panel pick"><div class="listhead"><span>${picked.length ? `${picked.length} of ${items.length} chosen${pickedTotal != null ? ' · ' + size(pickedTotal) : ''}` : 'None chosen'}</span><button class="linkbtn" data-do="setup-all">Choose all</button></div>${list}</section>`;
+  }
+  function cleanScreen() {
+    const st = D.cleanState || {};
+    if (ui.cleanTab === 'setup') return setupView();
+    const run = D.cleanRun || (st.run || null);
+    if (run && run.status === 'running') return cleanProgress(run);
+    const L = D.load.clean || {};
+    if (L.state === 'missing') return states.missing();
+    if (L.state === 'error') return states.error(L.error || 'Mole returned something Burrow could not read.');
+    if (ui.cleanShowResult && run && run.status !== 'running' && st.phase === 'done') return cleanResult(run);
+    if (L.state === 'idle' || (L.state === 'loading' && !D.cleanState)) return states.loading('Checking what can be cleaned', 'Mole is doing a dry run. Nothing is removed.');
+    if (!D.clean || !D.clean.length) return interruptCallout() + cleanNothing();
+    return interruptCalloutIfNeeded() + cleanPreview(st.preview);
+  }
+  function interruptCalloutIfNeeded() { return ''; }
+  function protectedPanel() {
+    const K = D.kept || {};
+    const data = K.data;
+    if (K.error) return `<section class="glass panel set"><h3>Protected places</h3><p class="small mut">${esc(K.error)}</p>${row('', '', `<button class="pbtn" data-do="open-protected">Open the list file</button>`)}</section>`;
+    if (!data) return `<section class="glass panel set"><h3>Protected places</h3><p class="small mut">Loading protected places…</p></section>`;
+    const entries = data.entries || [];
+    const rows = entries.map(e => {
+      if (e.source === 'Added by Burrow') {
+        return `<li><span class="grow"><span class="med cut path" title="${esc(e.line)}"><bdi>${esc(e.line)}</bdi></span><span class="small mut cut">Kept from Clean${e.label ? ' · ' + esc(e.label) : ''}${e.addedAt ? ' · ' + esc(fmtWhen(Date.parse(e.addedAt) || Date.now())) : ''}${e.note ? ' · ' + esc(e.note) : ''}</span></span>${e.canUndo ? `<button class="pbtn" data-do="undo-kept" data-id="${esc(e.id)}">Undo</button>` : ''}</li>`;
+      }
+      return `<li><span class="grow"><span class="med cut path" title="${esc(e.line)}"><bdi>${esc(e.line)}</bdi></span><span class="small mut">Added in the list file</span></span><span class="tag">In the file</span></li>`;
+    }).join('');
+    return `<section class="glass panel set"><h3>Protected places</h3>
+      <p class="small mut" style="margin:0 0 4px">Mole never cleans these. Places you keep from the Clean page appear here; Undo lets Mole clean them again.</p>
+      <ul class="prot">${rows || '<li class="empty" style="border:0">Nothing kept yet. Use Keep this on the Clean page to protect a place.</li>'}</ul>
+      <p class="note" style="margin:14px 0 6px">${INFO}<span>${esc(data.note || 'Mole also protects places built into Mole itself.')}</span></p>
+      ${data.warning ? `<p class="small mut" style="color:var(--warn)">${esc(data.warning)}</p>` : ''}
+      <div class="set-row"><div><span class="med">${plural(entries.length, 'place', 'places')}</span><span class="small mut">Edit the file for anything else.</span></div><button class="pbtn" data-do="open-protected" ${data.exists ? '' : 'disabled'}>Open the list file</button></div>
+      ${ui.keptMsg ? `<p class="small mut" role="status">${esc(ui.keptMsg)}</p>` : ''}${ui.keptError ? `<p class="small mut" role="status" style="color:var(--warn)">${esc(ui.keptError)}</p>` : ''}</section>`;
+  }
+  function diskTabsHtml() {
+    return `<div class="diskbar"><div class="seg tabs" role="tablist"><button role="tab" aria-pressed="${ui.diskTab === 'layers'}" data-do="disk-tab" data-tab="layers">Layers</button><button role="tab" aria-pressed="${ui.diskTab === 'largest'}" data-do="disk-tab" data-tab="largest">Largest files</button></div><span></span></div>`;
+  }
+  function diskLargestScreen() {
+    const k = D.disk || {}, dv = D.drive || {}, L = D.largest || { files: [], loading: false, error: '' };
+    const meta = k.scanning ? 'Scanning…' : k.hasScan ? (k.scannedAt ? 'Scanned ' + fmtWhen(k.scannedAt) + (k.partial ? ' · Partial scan' : '') : 'Scanned') : 'Not scanned yet';
+    const tools = `<div class="tools">${k.scanning ? elapsed(k.startedAt) + btn('Cancel', 'cancel') : btn(k.hasScan ? 'Scan again' : 'Scan', 'scan')}</div>`;
+    let body;
+    if (L.loading && !L.files.length) body = `<div class="state"><h2>Reading largest files…</h2><span class="mut">From the current Disk scan.</span></div>`;
+    else if (L.error) body = `<div class="state"><h2>Could not read largest files</h2><span class="mut">${esc(L.error)}</span></div>`;
+    else if (!L.files.length) body = `<div class="state"><h2>No largest files listed</h2><span class="mut">Scan Disk first to list the largest files.</span>${btn('Scan', 'scan', 'main')}</div>`;
+    else body = `<div class="big-list">${L.files.map((f, i) => `<div class="frow"><span class="rank num">${i + 1}</span><span class="ftile">${esc((f.name.match(/\.([a-z0-9]+)$/i) || [, 'file'])[1].slice(0, 4))}</span><span class="grow"><span class="med cut">${esc(f.name)}</span><span class="small mut cut path" title="${esc(f.parent || '')}"><bdi>${esc(f.parent || '')}</bdi></span>${f.note ? `<span class="small mut">${esc(f.note)}</span>` : ''}</span><span class="num">${f.size != null ? size(f.size) : 'Unknown'}</span><button class="pbtn" data-do="show-in-folder" data-id="${esc(f.id)}">Show in folder</button></div>`).join('')}</div>`;
+    return head(dv.free == null ? 'Free space Unknown' : size(dv.free) + ' free', dv.total != null && dv.free != null ? `${size(dv.total - dv.free)} of ${size(dv.total)} used` : 'Space used is Unknown', tools) +
+      diskTabsHtml() + `<p class="small mut" style="margin:-14px 0 0">${esc(meta)}</p><div class="cols" style="grid-template-columns:minmax(0,1fr)"><section class="glass panel list-frame" style="grid-template-rows:minmax(0,1fr)">${body}</section></div>`;
+  }
+  function appsListScreen() {
+    const sc = D.appsScan || {};
+    const list = sortedApps(), pick = list.find(a => a.id === ui.app) || list[0] || null;
+    const detail = !pick ? '<section class="detail" style="padding:20px 0 0" aria-live="polite"><span class="mut">No app selected.</span></section>' : (() => {
+      const rows = [['Publisher', pick.publisher], ['Version', pick.version], ['Folder', pick.path]].map(([k, v]) => `<div class="between"><dt class="mut">${k}</dt><dd class="cut" title="${esc(v || '')}">${esc(v || 'Unknown')}</dd></div>`).join('');
+      const err = ui.appError ? `<p class="small mut" style="margin:14px 0 0">${esc(ui.appError)}</p>` : '';
+      return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><div class="detail-head">${icoSlot('app', pick.id, 112, 56, pick.name)}<h2>${esc(pick.name)}</h2></div><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall…', 'uninstall-ask', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div><p class="small mut" style="margin:14px 0 0">Opens the app's own uninstaller.</p>${err}</div></section>`;
+    })();
+    const notes = [];
+    if (!sc.scanning && sc.cancelled) notes.push('Listing cancelled.');
+    if (sc.hasList && sc.scannedAt) notes.push(sc.scanning || sc.fromCache ? `Showing the last saved list from ${fmtWhen(sc.scannedAt)}.` : `Scanned ${fmtWhen(sc.scannedAt)}.`);
+    const sub = 'Largest first. Choose one to see the details.' + (notes.length ? ' ' + notes.join(' ') : '');
+    const controls = sc.scanning ? elapsed(sc.startedAt) + btn('Cancel', 'cancel-apps', '', false, 'cancel-apps') : (sc.cancelled ? btn('Scan again', 'retry') : '');
+    const right = `<div style="display:flex;align-items:center;gap:12px">${controls}<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label></div>`;
+    return head(`${list.length} apps installed`, sub, right) + `<div class="cols"><section class="glass panel list-frame"><div class="applist" id="applist">${appListHtml(ui.appListScroll)}</div></section>${detail}</div>`;
+  }
+  function appFlowScreen() {
+    const st = D.uninstallState;
+    const app = (D.apps || []).find(a => a.id === (ui.uninstallAppId || (st && st.appId))) || null;
+    const N = (st && st.name) || (app && app.name) || 'the app';
+    const box = (title, text, inner) => `<header class="head"><div><div class="flowhead"><h1>${esc(title)}</h1></div><p>${esc(text)}</p></div></header>${inner || ''}`;
+    const foot = (...b) => `<footer class="bottom"><span></span><div>${b.join('')}</div></footer>`;
+    if (!st) { ui.appFlow = null; return appsListScreen(); }
+    if (st.status === 'waiting' || st.status === 'checking' || (st.active && !st.registryGone)) {
+      const started = st.startedAt || Date.now();
+      return box(st.status === 'checking' ? `Checking ${N} has gone` : `Uninstalling ${N}`, st.message || `Burrow opened ${N}'s own uninstaller.`) +
+        `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">${st.status === 'checking' ? 'Checking the registry and leftovers' : `Finish in ${N}'s window`}</span><span class="small mut" style="display:block">${esc(st.message || 'It may be behind this window. Follow its steps there; Burrow carries on when it closes.')}</span></div></div><p class="note" style="margin:0">${INFO}<span>If Windows asks for permission, that is ${esc(N)}'s uninstaller asking, not Burrow. Burrow never asks for administrator rights.</span></p><div class="bfoot"><span>${elapsed(started)}</span><span></span></div></section>` + foot(btn('Back to apps', 'app-back'));
+    }
+    if (st.status === 'needs-admin-declined') {
+      return resultHead(`${N} wasn't uninstalled`, 'Its uninstaller needs administrator rights, and they weren\'t given.', true) +
+        `<div class="callout warn">${WARN}<div><b>Nothing was removed.</b><p>${esc(st.message || `${N}'s uninstaller asked Windows for administrator rights. That request was declined or timed out.`)}</p><ul><li>Try again, and choose Yes when Windows asks.</li><li>Or uninstall it from Windows Settings › Apps.</li></ul></div></div>` + foot(btn('Back to apps', 'app-back'), btn('Try again', 'uninstall-ask', 'main'));
+    }
+    if (st.status === 'cancelled') return resultHead('Uninstall cancelled', st.message || `${N}'s uninstaller closed before it finished. The app is still installed and nothing was removed.`, true) + foot(btn('Back to apps', 'app-back'), btn('Try again', 'uninstall-ask', 'main'));
+    if (st.status === 'failed') return resultHead("The uninstaller didn't finish", st.message || `${N}'s uninstaller stopped with an error${st.exitCode != null ? ' (code ' + st.exitCode + ')' : ''}.`, true) + foot(btn('Back to apps', 'app-back'), btn('Try again', 'uninstall-ask', 'main'));
+    if (st.status === 'restart-needed') return resultHead('Restart to finish', st.message || `${N}'s uninstaller says Windows needs a restart to finish removing it.`, true) + `<div class="callout">${INFO}<div><b>Burrow won't restart your PC.</b><p>Restart when it suits you. Next time you open Apps, Burrow checks that ${esc(N)} has gone and shows any leftovers then.</p></div></div>` + foot(btn('Back to apps', 'app-back', 'main'));
+    if (st.status === 'interrupted') return resultHead('Uninstall was interrupted', st.message || 'Burrow closed before the uninstaller finished.', true) + foot(btn('Back to apps', 'app-back'), btn('Check again', 'check-uninstall', 'main'));
+    if (st.status === 'still-present') return resultHead(`${N} is still installed`, "Its uninstaller closed, but the app is still in Windows' list of installed apps.", true) +
+      `<div class="callout warn">${WARN}<div><b>This can happen when</b><ul><li>the uninstaller was closed before it finished,</li><li>it needs a restart to finish, or</li><li>it removed only part of the app.</li></ul><p>Burrow did not remove anything.</p></div></div>` +
+      foot(btn('Back to apps', 'app-back'), btn('Check again', 'check-uninstall'), btn('Try again', 'uninstall-ask', 'main'));
+    if (st.status === 'opened-store') return resultHead(st.message || 'Opened Windows Settings', 'Windows Settings › Apps is where Windows Store apps are uninstalled.', false) + foot(btn('Back to apps', 'app-back', 'main'));
+    if (st.status === 'gone') {
+      const L = D.leftoverView;
+      if (!L && st.canScanLeftovers && !D.leftoverScanning) { D.leftoverScanning = true; scanLeftovers(st.appId); }
+      if (D.leftoverScanning || !L) return box(`Checking ${N} has gone`, 'Its uninstaller has closed.') + `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">Looking for files the app left behind</span><span class="small mut" style="display:block">Nothing is removed.</span></div></div><div class="bfoot"><span></span><span></span></div></section>` + foot(btn('Back to apps', 'app-back'));
+      if (D.leftoverResult) {
+        const r = D.leftoverResult, moved = r.moved || [], left = r.left || [], failed = r.failed || [], unc = r.unconfirmed || [];
+        const title = moved.length ? `${plural(moved.length, 'leftover', 'leftovers')} moved to the Recycle Bin` : `${N} is uninstalled`;
+        const text = moved.length ? 'You can restore anything from the Recycle Bin until it is emptied.' : `Mole found no selected leftovers to move for ${N}.`;
+        const list = [].concat(moved.map(i => ({ ...i, st: 'Moved' })), left.map(i => ({ ...i, st: i.reason || 'Left' })), failed.map(i => ({ ...i, st: i.reason || 'Failed' })), unc.map(i => ({ ...i, st: i.reason || 'Not confirmed' })));
+        return resultHead(title, text, moved.length === 0 && (left.length + failed.length + unc.length) > 0) +
+          (list.length ? `<section class="glass panel pick"><div class="listhead"><span>Result</span></div>${list.map(i => `<label style="cursor:default"><span class="ftile">dir</span><span class="grow"><span class="med cut path" title="${esc(i.path || '')}"><bdi>${esc(i.path || i.name || '')}</bdi></span><span class="small mut cut">${esc(i.st)}</span></span><span class="num">${i.sizeBytes != null ? size(i.sizeBytes) : ''}</span></label>`).join('')}</section>` : '') +
+          foot(btn('Back to apps', 'app-back', 'main'));
+      }
+      if (L.error) return resultHead(`${N} is uninstalled`, L.error, true) + foot(btn('Back to apps', 'app-back', 'main'));
+      const items = L.items || [], skipped = L.skipped || [];
+      const picked = items.filter(it => ui.leftoverSel.has(it.id));
+      if (!items.length) return resultHead(`${N} is uninstalled`, skipped.length ? 'Mole found no leftover files to offer. One folder was not offered — see below.' : 'Mole found no leftover files, so there is nothing else to do.') +
+        (skipped.length ? `<div class="callout warn">${WARN}<div><b>Not offered</b><ul>${skipped.map(s => `<li>${esc(s.path)} — ${esc(s.reason)}</li>`).join('')}</ul></div></div>` : '') + foot(btn('Back to apps', 'app-back', 'main'));
+      const totalKnown = items.every(it => it.size_bytes != null) ? sum(items, it => it.size_bytes) : null;
+      const rows = items.map(it => `<label><input type="checkbox" data-leftover-id="${esc(it.id)}" ${ui.leftoverSel.has(it.id) ? 'checked' : ''} aria-label="${esc(it.path)}"><span class="ftile">dir</span><span class="grow"><span class="med cut path" title="${esc(it.path)}"><bdi>${esc(it.path)}</bdi></span><span class="small mut cut">${esc(it.kind || '')}${it.note ? ' · <span class="tag">' + esc(it.note) + '</span>' : ''}${it.has_links ? ' · contains a link' : ''}</span></span><span class="big num">${it.size_bytes != null ? size(it.size_bytes) : 'Unknown'}</span></label>`).join('');
+      return `<header class="head"><div><h1>${esc(N)} is gone</h1><p>Mole found ${plural(items.length, 'leftover', 'leftovers')}${totalKnown != null ? ' (' + size(totalKnown) + ')' : ''}. Choose any to move to the Recycle Bin, or leave them all.</p></div><div class="act"><div>${btn('Leave them all', 'app-back')}${btn(picked.length ? `Move ${picked.length} to Recycle Bin…` : 'Move to Recycle Bin…', 'leftover-ask', 'main', !picked.length)}</div><span class="small mut">Chosen items go to the Recycle Bin.</span></div></header>` +
+        `<section class="glass panel pick"><div class="listhead"><span>${picked.length ? `${picked.length} of ${items.length} chosen` : 'None chosen'}</span><span class="small">Settings and documents can hold your own work. If unsure, leave them.</span></div>${rows}</section>` +
+        (skipped.length ? `<div class="callout warn">${WARN}<div><b>Not offered</b><ul>${skipped.map(s => `<li>${esc(s.path)} — ${esc(s.reason)}</li>`).join('')}</ul></div></div>` : '');
+    }
+    return appsListScreen();
+  }
+  function askDialogHtml() {
+    const acts = (label, action) => `<div class="actions"><button class="glass btn" data-do="ask-close">Cancel</button><button class="glass btn main" data-do="${action}">${esc(label)}</button></div>`;
+    if (ui.modal === 'clean') {
+      const secs = D.clean || [], t = cleanTotal().text;
+      return `<h2 id="ask-title">Clean ${esc(t)} now?</h2><p class="lead">Mole checked these ${secs.length} places again just now.</p><ul class="what">${secs.map(c => `<li><span class="cut">${esc(c.name)}</span><span class="num">${esc(fmtSizeOpt(c.bytes, c.atLeast))}</span></li>`).join('')}</ul><p class="fact">${WARN}<span>Deleted for good, not sent to the Recycle Bin.</span></p>` + acts(`Clean ${t}`, 'confirm-clean');
+    }
+    if (ui.modal === 'setup') {
+      const picked = (D.setup.items || []).filter(it => ui.setupSel.has(it.id));
+      return `<h2 id="ask-title">Move ${plural(picked.length, 'file', 'files')} to the Recycle Bin?</h2><p class="lead">${picked.every(it => it.size_bytes != null) ? size(sum(picked, it => it.size_bytes)) + ' in total.' : 'Size Unknown.'}</p><ul class="what">${picked.map(it => `<li><span class="cut">${esc(it.name)}</span><span class="num">${it.size_bytes != null ? size(it.size_bytes) : 'Unknown'}</span></li>`).join('')}</ul><p class="fact">${INFO}<span>They go to the Recycle Bin. You can restore them from there until it is emptied.</span></p>` + acts('Move to Recycle Bin', 'confirm-setup');
+    }
+    if (ui.modal === 'uninstall') {
+      const a = (D.apps || []).find(x => x.id === ui.app) || {};
+      return `<h2 id="ask-title">Uninstall ${esc(a.name || 'this app')}?</h2><p class="lead">Burrow opens ${esc(a.name || 'the app')}'s own uninstaller. Follow its steps in its window. When it closes, Burrow checks the app has gone and lists any leftovers for you to choose from.</p><p class="fact">${INFO}<span>Burrow never asks for administrator rights. The app's own uninstaller might; Windows will show that request.</span></p>` + acts('Open its uninstaller', 'confirm-uninstall');
+    }
+    if (ui.modal === 'leftovers') {
+      const items = (D.leftoverView && D.leftoverView.items) || [];
+      const picked = items.filter(it => ui.leftoverSel.has(it.id));
+      const known = picked.every(it => it.size_bytes != null);
+      return `<h2 id="ask-title">Move ${plural(picked.length, 'leftover', 'leftovers')} to the Recycle Bin?</h2><p class="lead">${known ? size(sum(picked, it => it.size_bytes)) + ' in total.' : 'Size Unknown.'}</p><ul class="what">${picked.map(it => `<li><span class="cut path"><bdi>${esc(it.path)}</bdi></span><span class="num">${it.size_bytes != null ? size(it.size_bytes) : 'Unknown'}</span></li>`).join('')}</ul><p class="fact">${INFO}<span>They go to the Recycle Bin. You can restore them from there until it is emptied.</span></p>` + acts('Move to Recycle Bin', 'confirm-leftovers');
+    }
+    return '';
+  }
+  function openModal(m) { ui.modal = m; askOpen(askDialogHtml()); }
+
+  // ----- 0.2.0 data loading and actions -----
+  function applyCleanState(st) {
+    if (!st) return;
+    D.cleanState = st;
+    if (st.interrupted && st.interrupted.message) ui.interruptMsg = st.interrupted.message;
+    if (st.preview) {
+      const p = st.preview;
+      D.cleanPreviewId = p.id || '';
+      D.cleanPreviewAt = p.createdAt || '';
+      D.cleanTotalBytes = p.totalBytes ?? null;
+      D.cleanTotalText = p.totalText || '';
+      D.clean = (p.sections || []).map(sec => ({ ...sec, files: sec.items || [] }));
+      D.cleanPlaces = D.clean.length;
+    }
+    if (st.run) D.cleanRun = st.run;
+  }
+  async function loadClean() {
+    D.load.clean = { state: 'loading', error: '' };
+    ui.cleanShowResult = false; D.cleanRun = null;
+    if (ui.section === 'clean') draw(true);
+    try {
+      const st = await call('PrepareClean');
+      applyCleanState(st);
+      D.load.clean = { state: D.clean && D.clean.length ? 'ready' : 'empty', error: '' };
+    } catch (e) {
+      const msg = errText(e);
+      if (/not installed/i.test(msg)) D.load.clean = { state: 'missing', error: '' };
+      else D.load.clean = { state: 'error', error: msg };
+      D.clean = []; D.cleanState = null;
+    }
+    if (ui.section === 'clean') draw();
+  }
+  let cleanPoll = null;
+  function stopCleanPoll() { if (cleanPoll) { clearInterval(cleanPoll); cleanPoll = null; } }
+  async function pollClean() {
+    stopCleanPoll();
+    const tick = async () => {
+      try {
+        const st = await call('GetCleanState');
+        applyCleanState(st);
+        if (st.run) D.cleanRun = st.run;
+        if (ui.section === 'clean') draw(false);
+        if (st.phase === 'done' && st.run && st.run.status !== 'running') {
+          stopCleanPoll();
+          D.cleanShowResult = true;
+          if (D.load.history) D.load.history = { state: 'idle', error: '' };
+          if (ui.section === 'clean') draw(false);
+        }
+      } catch (e) { /* keep polling */ }
+    };
+    cleanPoll = setInterval(tick, 500);
+    tick();
+  }
+  async function confirmClean() {
+    if (!D.cleanPreviewId) { askClose(); ui.cleanError = 'Please preview again before running Clean.'; draw(); return; }
+    askClose();
+    try {
+      const st = await call('ConfirmClean', D.cleanPreviewId);
+      applyCleanState(st);
+      D.cleanRun = st.run || D.cleanRun;
+      D.load.clean = { state: 'ready', error: '' };
+      if (ui.section === 'clean') draw();
+      pollClean();
+    } catch (e) {
+      ui.cleanError = errText(e);
+      if (ui.section === 'clean') draw();
+      loadClean();
+    }
+  }
+  async function cleanKeep(kind, id) {
+    if (!D.cleanPreviewId) return;
+    ui.cleanError = ''; ui.cleanKeepMsg = '';
+    try {
+      const out = kind === 'section' ? await call('KeepSection', D.cleanPreviewId, id) : await call('KeepItem', D.cleanPreviewId, id);
+      const added = (out.added || []);
+      const keptEntries = (out.kept && out.kept.entries) || [];
+      let entryId = '';
+      for (const e of keptEntries) { if (e.source === 'Added by Burrow' && e.canUndo) { entryId = e.id; if (added.includes(e.line)) break; } }
+      ui.lastKept = added.length ? { label: (out.message || 'This place'), entryId } : null;
+      ui.cleanKeepMsg = out.message || '';
+      await loadClean();
+    } catch (e) {
+      ui.cleanError = errText(e);
+      if (ui.section === 'clean') draw();
+    }
+  }
+  async function undoKept(id) {
+    if (!id) return;
+    ui.cleanError = ''; ui.keptError = ''; ui.keptMsg = '';
+    try {
+      const out = await call('UndoKeep', id);
+      ui.keptMsg = out.message || 'Removed from Mole\'s protected list.';
+      ui.lastKept = null;
+      if (ui.section === 'settings') { await loadKept(); draw(false); }
+      if (ui.section === 'clean') await loadClean();
+    } catch (e) {
+      if (ui.section === 'settings') { ui.keptError = errText(e); draw(false); }
+      else { ui.cleanError = errText(e); draw(); }
+    }
+  }
+  async function loadSetup() {
+    D.setup = { ...(D.setup || { items: [] }), loading: true, error: '' };
+    ui.setupResult = null;
+    if (ui.section === 'clean') draw(false);
+    try {
+      const v = await call('ScanSetupFiles');
+      D.setup = { loading: false, error: '', items: v.items || [], notice: v.notice || '', scannedAt: v.scanned_at || Date.now() };
+      ui.setupSel = new Set();
+    } catch (e) {
+      D.setup = { loading: false, error: errText(e), items: [], notice: '', scannedAt: 0 };
+    }
+    if (ui.section === 'clean') draw(false);
+  }
+  async function moveSetup() {
+    const ids = [...ui.setupSel];
+    askClose();
+    if (!ids.length) return;
+    try {
+      const r = await call('MoveSetupFilesToRecycleBin', ids);
+      ui.setupResult = r;
+      ui.setupSel = new Set();
+      if (ui.section === 'clean') { draw(false); loadSetup(); }
+    } catch (e) {
+      ui.cleanError = errText(e);
+      if (ui.section === 'clean') draw(false);
+    }
+  }
+  async function loadKept() {
+    D.kept = { loading: true, error: '', data: null };
+    try {
+      const data = await call('ListKept');
+      D.kept = { loading: false, error: '', data };
+    } catch (e) {
+      D.kept = { loading: false, error: errText(e), data: null };
+    }
+    if (ui.section === 'settings') draw(false);
+  }
+  async function loadLargest() {
+    D.largest = { loading: true, error: '', files: (D.largest && D.largest.files) || [], loaded: true };
+    if (ui.section === 'disk') draw(false);
+    try {
+      const p = await call('LargestFiles');
+      D.largest = { loading: false, error: '', files: (p && p.files) || [], loaded: true };
+    } catch (e) {
+      D.largest = { loading: false, error: errText(e), files: [], loaded: true };
+    }
+    if (ui.section === 'disk') draw(false);
+  }
+  let uninstallPoll = null;
+  function stopUninstallPoll() { if (uninstallPoll) { clearInterval(uninstallPoll); uninstallPoll = null; } }
+  async function startUninstall() {
+    const app = (D.apps || []).find(a => a.id === ui.app);
+    askClose();
+    if (!app) return;
+    ui.uninstallAppId = app.id;
+    D.leftoverView = null; D.leftoverResult = null; D.leftoverScanning = false; ui.leftoverSel = new Set();
+    ui.appFlow = 'flow';
+    try {
+      const st = await call('StartUninstall', app.id);
+      D.uninstallState = st;
+      if (ui.section === 'apps') draw();
+      pollUninstall();
+    } catch (e) {
+      ui.appFlow = null;
+      ui.appError = errText(e);
+      if (ui.section === 'apps') draw();
+    }
+  }
+  async function pollUninstall() {
+    stopUninstallPoll();
+    const tick = async () => {
+      try {
+        const st = await call('GetUninstallState');
+        D.uninstallState = st;
+        if (ui.section === 'apps') draw(false);
+        if (!st.active && st.status !== 'waiting' && st.status !== 'checking') {
+          stopUninstallPoll();
+          if (st.status === 'gone' && st.canScanLeftovers && !D.leftoverView && !D.leftoverScanning) scanLeftovers(st.appId);
+        }
+      } catch (e) { /* keep polling */ }
+    };
+    tick();
+    uninstallPoll = setInterval(tick, 600);
+  }
+  async function checkUninstallAgain() {
+    const id = ui.uninstallAppId || (D.uninstallState && D.uninstallState.appId);
+    if (!id) return;
+    try {
+      const st = await call('CheckUninstallAgain', id);
+      D.uninstallState = st;
+      if (st.status === 'gone' && st.canScanLeftovers && !D.leftoverView) scanLeftovers(id);
+      if (ui.section === 'apps') draw(false);
+    } catch (e) { ui.appError = errText(e); if (ui.section === 'apps') draw(false); }
+  }
+  async function scanLeftovers(appId) {
+    D.leftoverScanning = true;
+    if (ui.section === 'apps') draw(false);
+    try {
+      const v = await call('ScanLeftovers', appId);
+      D.leftoverView = v; ui.leftoverSel = new Set();
+    } catch (e) {
+      D.leftoverView = { appId, items: [], skipped: [], error: errText(e) };
+    }
+    D.leftoverScanning = false;
+    if (ui.section === 'apps') draw(false);
+  }
+  async function moveLeftovers() {
+    const appId = ui.uninstallAppId || (D.uninstallState && D.uninstallState.appId);
+    const ids = [...ui.leftoverSel];
+    askClose();
+    if (!appId || !ids.length) return;
+    try {
+      const r = await call('MoveLeftoversToRecycleBin', appId, ids);
+      D.leftoverResult = r;
+      ui.leftoverSel = new Set();
+      if (ui.section === 'apps') draw(false);
+    } catch (e) { ui.appError = errText(e); if (ui.section === 'apps') draw(false); }
+  }
+  function leaveAppFlow() {
+    ui.appFlow = null; ui.uninstallState = null; ui.uninstallAppId = null;
+    D.leftoverView = null; D.leftoverResult = null; D.leftoverScanning = false; ui.leftoverSel = new Set();
+    stopUninstallPoll();
+    if (ui.section === 'apps') draw();
+    loadApps();
   }
 
   // ----- Backend calls -----
@@ -760,6 +1203,7 @@
       }
     } finally { diskPollActive = false; }
     if (ui.section === 'disk') draw(false);
+    if (ui.section === 'disk' && ui.diskTab === 'largest') loadLargest();
   }
 
   async function openDisk() {
@@ -820,11 +1264,13 @@
     if (!ALL_SECTIONS.includes(section)) return;
     ui.section = section; ui.notice = ''; ui.appError = ''; ui.pickerOpen = false;
     if (section !== 'settings') rememberPage(section);
-    if (section === 'settings') { ui.resetConfirm = false; ui.settingsError = ''; draw(true); loadSettings(); return; }
+    if (section === 'settings') { ui.resetConfirm = false; ui.settingsError = ''; draw(true); loadSettings(); loadKept(); return; }
     if (D.disabled[section]) { draw(true); return; }
     if (section === 'status') { draw(true); nudgeStatus(); return; }
     if (section === 'clean' && D.load.clean.state === 'idle') { loadClean(); return; }
+    if (section === 'clean' && ui.cleanTab === 'setup' && !(D.setup.items || []).length && !D.setup.loading) { draw(true); loadSetup(); return; }
     if (section === 'disk' && D.load.disk.state === 'idle') { openDisk(); return; }
+    if (section === 'disk' && ui.diskTab === 'largest' && !(D.largest && D.largest.loaded)) { draw(true); loadLargest(); return; }
     if (section === 'apps' && D.load.apps.state === 'idle') { loadApps(); return; }
     if (section === 'history' && D.load.history.state === 'idle') { loadHistory(); return; }
     draw(true);
@@ -930,7 +1376,7 @@
       D.settingsInfo = si;
       if (si && si.settings) D.settings = si.settings;
       applySettingsLook();
-      if (ui.section === 'settings') draw(false);
+      if (ui.section === 'settings') { loadKept(); draw(false); }
     } catch (e) {
       jsLog('settingsError', errText(e));
       ui.settingsError = errText(e);
@@ -1002,7 +1448,7 @@
   // ----- Events -----
   document.addEventListener('click', e => {
     const openEl = e.target.closest('[data-clean-open]');
-    if (openEl) { const i = +openEl.dataset.cleanOpen; ui.cleanOpen.has(i) ? ui.cleanOpen.delete(i) : ui.cleanOpen.add(i); draw(); return; }
+    if (openEl) { const id = openEl.dataset.cleanOpen; ui.cleanOpen.has(id) ? ui.cleanOpen.delete(id) : ui.cleanOpen.add(id); draw(); return; }
     const setBtn = e.target.closest('[data-set-theme]');
     if (setBtn) { saveSettings({ theme: setBtn.dataset.setTheme }); return; }
     const b = e.target.closest('button');
@@ -1033,7 +1479,29 @@
       else if (d.do === 'reset-cancel') { ui.resetConfirm = false; draw(); }
       else if (d.do === 'reset') resetSettings();
       else if (d.do === 'settings-check') settingsCheckNow();
-      // clean and uninstall have no action in this handler.
+      else if (d.do === 'clean-tab') { ui.cleanTab = d.tab === 'setup' ? 'setup' : 'cleanup'; ui.cleanError = ''; if (ui.cleanTab === 'setup' && !(D.setup.items || []).length && !D.setup.loading) loadSetup(); else draw(); }
+      else if (d.do === 'clean-refresh') { ui.cleanError = ''; ui.lastKept = null; loadClean(); }
+      else if (d.do === 'clean-ask') { if (D.cleanPreviewId && D.clean && D.clean.length) openModal('clean'); }
+      else if (d.do === 'clean-done') { ui.cleanShowResult = false; D.cleanRun = null; ui.lastKept = null; ui.cleanError = ''; loadClean(); }
+      else if (d.do === 'keep-item') cleanKeep('item', d.id);
+      else if (d.do === 'keep-section') cleanKeep('section', d.id);
+      else if (d.do === 'undo-kept') undoKept(d.id);
+      else if (d.do === 'ack-interrupted') { ui.interruptMsg = null; D.cleanInterrupted = null; call('AckCleanInterrupted').catch(() => {}); draw(); }
+      else if (d.do === 'setup-refresh') loadSetup();
+      else if (d.do === 'setup-all') { const items = D.setup.items || []; const all = items.every(it => ui.setupSel.has(it.id)); ui.setupSel = new Set(all ? [] : items.map(it => it.id)); draw(); }
+      else if (d.do === 'setup-ask') { if (ui.setupSel.size) openModal('setup'); }
+      else if (d.do === 'setup-done') { ui.setupResult = null; loadSetup(); }
+      else if (d.do === 'ask-close') { askClose(); }
+      else if (d.do === 'confirm-clean') confirmClean();
+      else if (d.do === 'confirm-setup') moveSetup();
+      else if (d.do === 'confirm-uninstall') startUninstall();
+      else if (d.do === 'confirm-leftovers') moveLeftovers();
+      else if (d.do === 'uninstall-ask') { if (ui.app) openModal('uninstall'); }
+      else if (d.do === 'app-back') leaveAppFlow();
+      else if (d.do === 'check-uninstall') checkUninstallAgain();
+      else if (d.do === 'leftover-ask') { if (ui.leftoverSel.size) openModal('leftovers'); }
+      else if (d.do === 'disk-tab') { ui.diskTab = d.tab === 'largest' ? 'largest' : 'layers'; if (ui.diskTab === 'largest') loadLargest(); else draw(); }
+      else if (d.do === 'show-in-folder') { ui.notice = ''; call('ShowInFolder', d.id).catch(e => { ui.notice = errText(e); if (ui.section === 'disk') draw(false); }); }
       return;
     }
     const drv = e.target.closest('[data-drive]');
@@ -1044,6 +1512,8 @@
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-drive]')) { e.preventDefault(); selectDrive(e.target.dataset.drive); }
   });
   document.addEventListener('change', e => {
+    if (e.target.dataset && e.target.dataset.setupId !== undefined) { const id = e.target.dataset.setupId; e.target.checked ? ui.setupSel.add(id) : ui.setupSel.delete(id); draw(); return; }
+    if (e.target.dataset && e.target.dataset.leftoverId !== undefined) { const id = e.target.dataset.leftoverId; e.target.checked ? ui.leftoverSel.add(id) : ui.leftoverSel.delete(id); draw(); return; }
     const i = e.target.dataset.clean;
     if (i !== undefined) { ui.off.has(+i) ? ui.off.delete(+i) : ui.off.add(+i); draw(); return; }
     const setting = e.target.dataset.setting;
@@ -1096,6 +1566,7 @@
   }, 250);
 
   applySettingsLook();
+  { const askEl = $('#ask'); if (askEl) askEl.addEventListener('close', () => { ui.modal = null; }); }
   $('.menu').insertAdjacentHTML('beforeend', SECTIONS.map(s => `<button data-go="${s.toLowerCase()}">${s}</button>`).join(''));
 
   async function boot() {
@@ -1109,6 +1580,8 @@
       D.actions = init.actions || D.actions;
       D.update = init.update ?? null;
       D.disabled = init.disabled || {};
+      D.cleanInterrupted = init.cleanInterrupted ?? null;
+      if (init.cleanInterrupted && init.cleanInterrupted.message) ui.interruptMsg = init.cleanInterrupted.message;
       if (init.settings) D.settings = init.settings;
       if (init.burrowVersion) { const bv = $('#burrow-version'); if (bv) bv.textContent = 'v' + init.burrowVersion; }
       D.debug = !!init.debug;

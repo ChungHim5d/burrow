@@ -6,6 +6,7 @@
 <title>Burrow</title>
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/extra.css">
+<link rel="stylesheet" href="/v020.css">
 </head>
 <body data-section="status" data-theme="light">
 <div class="backdrop" aria-hidden="true"><i class="a"></i><i class="b"></i><i class="c"></i>
@@ -24,6 +25,7 @@
   <button data-do="max" aria-label="Maximise"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg></button>
   <button data-do="quit" class="close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button>
 </div>
+<dialog id="ask" class="glass ask" aria-labelledby="ask-title"></dialog>
 <dialog class="glass" aria-labelledby="ver">
   <h2 id="ver"></h2><p id="from" class="mut" style="margin:6px 0 20px"></p><p id="notes" style="margin:0;white-space:pre-wrap"></p><p id="update-progress" class="small mut" style="margin:16px 0 0"></p>
   <div class="actions"><button class="glass btn" data-do="close">Not now</button><button class="glass btn main" data-do="run-update">Update</button></div>
