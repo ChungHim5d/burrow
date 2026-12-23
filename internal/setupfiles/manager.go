@@ -1,7 +1,9 @@
 // Package setupfiles finds old .msi setup files directly inside the user's
 // Downloads folder and moves chosen ones to the Recycle Bin through the shared
 // recycle seam. It never runs `mo installer`, never recurses, never offers
-// .exe files, and never deletes permanently.
+// .exe files, and Burrow itself never calls a permanent-delete function: it
+// asks Windows to move each file to the Recycle Bin and reports "Moved" only
+// when that is confirmed.
 package setupfiles
 
 import (
@@ -283,7 +285,9 @@ func (m *Manager) recheck(c *candidate, downloads string, now time.Time) string 
 
 // MoveSetupFilesToRecycleBin moves chosen ids to the Recycle Bin. Each file is
 // re-checked right before its move; failures leave the file in place and are
-// reported with a plain reason. Nothing is deleted permanently.
+// reported with a plain reason. Burrow asks Windows to move each file to the
+// Recycle Bin and only reports "Moved" when confirmed; anything it cannot
+// confirm is listed as Not confirmed.
 func (m *Manager) MoveSetupFilesToRecycleBin(itemIDs []string) (recycle.MoveResult, error) {
 	result := recycle.MoveResult{Moved: []recycle.MoveItemResult{}, Left: []recycle.MoveItemResult{}, Failed: []recycle.MoveItemResult{}, Unconfirmed: []recycle.MoveItemResult{}}
 
@@ -357,7 +361,12 @@ func (m *Manager) MoveSetupFilesToRecycleBin(itemIDs []string) (recycle.MoveResu
 		}
 		if err := m.cfg.Bin.Move(c.item.Path); err != nil {
 			if recycle.IsUnconfirmed(err) {
-				base.Reason = recycle.NotConfirmed()
+				base.Reason = recycle.NotConfirmedFor(err)
+				result.Unconfirmed = append(result.Unconfirmed, base)
+			} else if gone, gerr := m.cfg.FS.Snapshot(c.item.Path); gerr == nil && !gone.Exists {
+				// A plain error, yet the item is gone: it may have been
+				// deleted permanently. Never report that as left alone.
+				base.Reason = recycle.NotConfirmedFor(recycle.NewUnconfirmedGoneError())
 				result.Unconfirmed = append(result.Unconfirmed, base)
 			} else {
 				base.Reason = recycle.NotMoved(recycle.PlainReason(err))

@@ -31,7 +31,10 @@ type fakeShellEnv struct {
 	existsPaths map[string]bool
 	pathChecks  []string
 	origPath    string
+	notFixed    bool
 }
+
+func (f *fakeShellEnv) fixedDrive(string) bool { return !f.notFixed }
 
 func (f *fakeShellEnv) volumeGUID(string) (string, bool) { return f.guid, f.guid != "" }
 func (f *fakeShellEnv) readBinSettings(string) (binSettings, error) {
@@ -116,7 +119,8 @@ func TestShellMovePreChecksRefuseWithoutCallingShell(t *testing.T) {
 		{"volume unknown", func(f *fakeShellEnv) { f.guid = "" }, nil, "could not check"},
 		{"max capacity 0", func(f *fakeShellEnv) { z := uint32(0); f.settings.MaxCapacityMB = &z }, nil, "turned off"},
 		{"larger than max capacity", func(f *fakeShellEnv) { one := uint32(1); f.settings.MaxCapacityMB = &one }, func(p string) string { return p }, "larger"},
-		{"default 5 percent exceeded", func(f *fakeShellEnv) { f.total = 100 }, func(p string) string { return p }, "larger"},
+		{"default 1 percent exceeded", func(f *fakeShellEnv) { f.total = 500 }, func(p string) string { return p }, "too large to be sure"},
+		{"not a fixed drive", func(f *fakeShellEnv) { f.notFixed = true }, nil, "local fixed drive"},
 		{"volume size error", func(f *fakeShellEnv) { f.totalErr = errors.New("x") }, nil, "limit"},
 		{"bin query error", func(f *fakeShellEnv) { f.queryErr = errors.New("x") }, nil, "could not read the Recycle Bin"},
 		{"locked", func(f *fakeShellEnv) { f.lockErr = NewUserError("It is in use by another program.") }, nil, "in use"},
@@ -133,8 +137,8 @@ func TestShellMovePreChecksRefuseWithoutCallingShell(t *testing.T) {
 				}
 				f.origPath = p
 			}
-			if c.name == "default 5 percent exceeded" {
-				// 5 bytes <= 5% of 100 = 5 -> equal is allowed; use 6 bytes.
+			if c.name == "default 1 percent exceeded" {
+				// 1% of 500 = 5 bytes; 6 bytes is over the margin.
 				_ = os.WriteFile(p, []byte("123456"), 0o644)
 			}
 			c.setup(f)
@@ -349,5 +353,76 @@ func TestSinkPreDeleteAbortsWithoutRecycleFlag(t *testing.T) {
 	}
 	if !s.permanent || s.recycled {
 		t.Fatalf("NULL psiNewlyCreated must mean permanently deleted, sink=%+v", s)
+	}
+}
+
+// No explicit MaxCapacity: an item at 2% of the volume (inside the old 5%
+// default and below this PC's measured 2.7%) must still be refused, because
+// Burrow only trusts its own 1% margin. Exactly 1% is allowed.
+func TestShellMoveNoExplicitCapUsesOnePercentMargin(t *testing.T) {
+	f, p := newFakeEnv(true, "") // 5-byte item
+	f.total = 250                // 1% = 2 bytes; 5 bytes = 2% of the volume
+	err := newShellBinWithEnv(f).Move(p)
+	if err == nil || PlainReason(err) != TooLargeToBeSureMsg || f.performCnt != 0 {
+		t.Fatalf("2%% item err = %v perform=%d", err, f.performCnt)
+	}
+	if NotMoved(PlainReason(err)) != "Not moved: Too large to be sure it fits in the Recycle Bin." {
+		t.Fatalf("wording = %q", NotMoved(PlainReason(err)))
+	}
+	f2, p2 := newFakeEnv(true, "")
+	f2.total = 500 // 1% = 5 bytes = item size -> allowed
+	if err := newShellBinWithEnv(f2).Move(p2); err != nil {
+		t.Fatalf("item at exactly 1%% refused: %v", err)
+	}
+	// An explicit cap is trusted as is (5 MB cap, 5-byte item, tiny volume).
+	f3, p3 := newFakeEnv(true, "")
+	five := uint32(5)
+	f3.settings.MaxCapacityMB = &five
+	f3.total = 1
+	if err := newShellBinWithEnv(f3).Move(p3); err != nil {
+		t.Fatalf("explicit cap refused: %v", err)
+	}
+	// No explicit cap and the bin query fails -> refused before the shell.
+	f4, p4 := newFakeEnv(true, "")
+	f4.queryErr = errors.New("x")
+	if err := newShellBinWithEnv(f4).Move(p4); err == nil || f4.performCnt != 0 {
+		t.Fatalf("query failure err = %v", err)
+	}
+}
+
+// A plain shell error or abort with the item gone afterwards is Unconfirmed
+// (may have been deleted permanently), never a plain "not moved".
+func TestShellMoveErrorButGoneIsUnconfirmed(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(f *fakeShellEnv)
+	}{
+		{"plain error", func(f *fakeShellEnv) { f.opErr = NewUserError("Access was denied.") }},
+		{"aborted", func(f *fakeShellEnv) { f.op = shellOpResult{Aborted: true} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, p := newFakeEnv(true, "")
+			c.setup(f)
+			err := newShellBinWithEnv(f).Move(p)
+			if !IsUnconfirmed(err) || PlainReason(err) != UnconfirmedGoneMsg {
+				t.Fatalf("err = %v", err)
+			}
+			if !strings.Contains(NotConfirmedFor(err), "deleted permanently") {
+				t.Fatalf("NotConfirmedFor = %q", NotConfirmedFor(err))
+			}
+		})
+	}
+}
+
+func TestSinkQueryInterfaceNullsOutputOnNoInterface(t *testing.T) {
+	s := newRecycleSink()
+	addr := reflect.ValueOf(unsafe.Pointer(s)).Pointer()
+	sinkRegistry.Store(addr, s)
+	defer sinkRegistry.Delete(addr)
+	other := iidIShellItem
+	out := uintptr(0xdead)
+	got := sinkQueryInterface(addr, uintptr(unsafe.Pointer(&other)), uintptr(unsafe.Pointer(&out)))
+	if got != eNoInterface || out != 0 {
+		t.Fatalf("QI unknown iid = %#x out=%#x", got, out)
 	}
 }

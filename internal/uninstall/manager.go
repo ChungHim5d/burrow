@@ -898,7 +898,12 @@ func (m *Manager) MoveLeftoversToRecycleBin(appID string, itemIDs []string) (rec
 		}
 		if err := m.cfg.Bin.Move(c.item.Path); err != nil {
 			if recycle.IsUnconfirmed(err) {
-				base.Reason = recycle.NotConfirmed()
+				base.Reason = recycle.NotConfirmedFor(err)
+				result.Unconfirmed = append(result.Unconfirmed, base)
+			} else if gone, gerr := m.cfg.FS.Snapshot(c.item.Path); gerr == nil && !gone.Exists {
+				// A plain error, yet the item is gone: it may have been
+				// deleted permanently. Never report that as left alone.
+				base.Reason = recycle.NotConfirmedFor(recycle.NewUnconfirmedGoneError())
 				result.Unconfirmed = append(result.Unconfirmed, base)
 			} else {
 				base.Reason = recycle.NotMoved(recycle.PlainReason(err))

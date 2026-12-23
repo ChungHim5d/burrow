@@ -44,7 +44,69 @@ var forbiddenExes = map[string]bool{
 	"tasklist.exe": true, "regedit.exe": true, "msbuild.exe": true, "installutil.exe": true,
 	"regasm.exe": true, "regsvcs.exe": true, "odbcconf.exe": true, "ieexec.exe": true,
 	"hh.exe": true, "forfiles.exe": true,
+	"mavinject.exe": true, "ftp.exe": true, "expand.exe": true, "extrac32.exe": true,
+	"replace.exe": true, "makecab.exe": true, "esentutl.exe": true, "pcalua.exe": true,
+	"syncappvpublishingserver.exe": true, "takeown.exe": true, "icacls.exe": true,
+	"rundll.exe": true, "rundll64.exe": true, "msiexec32.exe": true,
 }
+
+// longPathName expands 8.3 short names; tests replace it with a fake map.
+var longPathName = realLongPathName
+
+// denied reports whether exe (or its 8.3-expanded long form) names a shell or
+// built-in Windows tool.
+func denied(exe, long string) bool {
+	for _, p := range []string{exe, long} {
+		if forbiddenExes[strings.ToLower(filepath.Base(p))] {
+			return true
+		}
+	}
+	return false
+}
+
+// looksShortName reports whether a path component looks like an 8.3 alias
+// (a tilde followed by a digit, e.g. RUNDL~1.EXE).
+func looksShortName(p string) bool {
+	for _, seg := range strings.Split(p, `\`) {
+		if i := strings.IndexByte(seg, '~'); i >= 0 && i+1 < len(seg) && seg[i+1] >= '0' && seg[i+1] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
+// badPathArg reports whether one argument is a response file (@file) or a
+// path-like argument with a ':' that is not a drive colon (an alternate data
+// stream such as C:\app\u.exe:evil.exe).
+func badPathArg(a string) bool {
+	t := strings.TrimSpace(strings.Trim(a, `"'`))
+	if strings.HasPrefix(t, "@") {
+		return true
+	}
+	if !strings.ContainsAny(t, `\/`) {
+		return false
+	}
+	for i := 0; i < len(t); i++ {
+		if t[i] != ':' {
+			continue
+		}
+		driveColon := i >= 1 && isLetter(t[i-1]) && (i == 1 || !isAlnum(t[i-2])) &&
+			i+1 < len(t) && (t[i+1] == '\\' || t[i+1] == '/')
+		if !driveColon {
+			return true
+		}
+	}
+	return false
+}
+
+// badExeColon reports whether a program path has any ':' other than the drive
+// colon (an alternate data stream such as u.exe:evil.exe).
+func badExeColon(p string) bool {
+	return strings.IndexByte(p, ':') != 1 || strings.Contains(p[2:], ":")
+}
+
+func isLetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+func isAlnum(c byte) bool  { return isLetter(c) || (c >= '0' && c <= '9') }
 
 // msiArgRe is the only Windows Installer argument Burrow runs: exactly the
 // normal maintenance/uninstall form /I{GUID} or /X{GUID}, with no other
@@ -139,7 +201,9 @@ func allowedExeRoots(ctx CommandContext) []string {
 		}
 		roots = append(roots, clean)
 	}
-	add(ctx.InstallLocation)
+	if il := safeInstallLocation(ctx); il != "" {
+		add(il)
+	}
 	if ctx.Env != nil {
 		for _, k := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"} {
 			if v, ok := lookupEnv(ctx.Env, k); ok {
@@ -168,6 +232,56 @@ func allowedExeRoots(ctx CommandContext) []string {
 		// handled by caller-provided env in tests; nothing to add here
 	}
 	return roots
+}
+
+// safeInstallLocation returns the entry's InstallLocation (8.3 names expanded)
+// only when it is a real app folder: never inside the Windows folder (System32,
+// SysWOW64, WinSxS ...), ProgramData\Microsoft, nor a broad root such as a
+// drive root, Program Files, ProgramData, the user profile, APPDATA,
+// LOCALAPPDATA or their parents.
+func safeInstallLocation(ctx CommandContext) string {
+	il := strings.ReplaceAll(strings.TrimSpace(ctx.InstallLocation), "/", `\`)
+	if il == "" || !driveAbsRe.MatchString(il) || strings.Contains(il[2:], ":") {
+		return ""
+	}
+	il = filepath.Clean(longPathName(filepath.Clean(il)))
+	if len(il) <= 3 || looksShortName(il) {
+		return ""
+	}
+	win := ctx.WindowsDir
+	if win == "" && ctx.Env != nil {
+		win, _ = lookupEnv(ctx.Env, "SystemRoot")
+	}
+	if win == "" {
+		win = `C:\Windows`
+	}
+	inside := []string{win, filepath.Join(win, "System32"), filepath.Join(win, "SysWOW64"), filepath.Join(win, "WinSxS")}
+	broad := []string{win}
+	if ctx.Env != nil {
+		if pd, ok := lookupEnv(ctx.Env, "ProgramData"); ok {
+			inside = append(inside, filepath.Join(pd, "Microsoft"))
+			broad = append(broad, pd)
+		}
+		for _, k := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PUBLIC"} {
+			if v, ok := lookupEnv(ctx.Env, k); ok {
+				v = filepath.Clean(longPathName(filepath.Clean(v)))
+				broad = append(broad, v, filepath.Dir(v))
+			}
+		}
+	}
+	low := strings.ToLower(il)
+	for _, r := range inside {
+		r = strings.ToLower(filepath.Clean(r))
+		if low == r || strings.HasPrefix(low, strings.TrimRight(r, `\`)+`\`) {
+			return ""
+		}
+	}
+	for _, r := range broad {
+		if strings.EqualFold(il, filepath.Clean(r)) {
+			return ""
+		}
+	}
+	return il
 }
 
 func underRoot(path, root string) bool {
@@ -265,13 +379,21 @@ func ParseUninstallCommand(raw string, ctx CommandContext) (Command, error) {
 		return Command{}, recycle.NewUserError("This app's uninstall command does not start with an absolute program path, so Burrow won't run it.")
 	}
 	exe := filepath.Clean(exeRaw)
-	if strings.ContainsRune(exe, ':') && strings.IndexByte(exe, ':') != 1 {
+	// Only the drive colon is allowed: "u.exe:evil.exe" names an alternate
+	// data stream.
+	if badExeColon(exe) {
 		return Command{}, recycle.NewUserError("This app's uninstall command is unclear, so Burrow won't run it.")
+	}
+	// Expand 8.3 short names so RUNDLL~1.EXE cannot dodge the deny list; a
+	// short name that cannot be expanded is refused.
+	long := filepath.Clean(longPathName(exe))
+	if badExeColon(long) || looksShortName(long) {
+		return Command{}, recycle.NewUserError("This app's uninstall command uses a short or unclear program name, so Burrow won't run it.")
 	}
 	if !strings.EqualFold(filepath.Ext(exe), ".exe") {
 		return Command{}, recycle.NewUserError("This app's uninstaller is not an .exe program, so Burrow won't run it.")
 	}
-	if forbiddenExes[strings.ToLower(filepath.Base(exe))] {
+	if denied(exe, long) {
 		return Command{}, recycle.NewUserError("This app's uninstall command names a shell or Windows tool, so Burrow won't run it.")
 	}
 	if ctx.WinDir() != "" {
@@ -287,8 +409,13 @@ func ParseUninstallCommand(raw string, ctx CommandContext) (Command, error) {
 	if err != nil {
 		return Command{}, recycle.NewUserError("This app's uninstall command has an unbalanced quote, so Burrow won't run it.")
 	}
-	if forbiddenExes[strings.ToLower(filepath.Base(exe))] {
+	if denied(exe, long) {
 		return Command{}, recycle.NewUserError("This app's uninstall command names a shell or Windows tool, so Burrow won't run it.")
+	}
+	for _, a := range args {
+		if badPathArg(a) {
+			return Command{}, recycle.NewUserError("This app's uninstall command passes a response file or an unclear path, so Burrow won't run it.")
+		}
 	}
 	isMsi := strings.EqualFold(filepath.Base(exe), "msiexec.exe")
 	if isMsi {
@@ -311,7 +438,7 @@ func ParseUninstallCommand(raw string, ctx CommandContext) (Command, error) {
 	if ctx.FileExists == nil || !ctx.FileExists(exe) {
 		return Command{}, recycle.NewUserError("Burrow could not find the uninstall program this app lists, so it won't run it.")
 	}
-	if !isMsi && !exeLocationAllowed(exe, ctx) {
+	if !isMsi && (!exeLocationAllowed(exe, ctx) || !exeLocationAllowed(long, ctx)) {
 		return Command{}, recycle.NewUserError("This app's uninstaller is not in the app's own folder or a standard program folder, so Burrow won't run it.")
 	}
 	return Command{Exe: exe, Args: args}, nil

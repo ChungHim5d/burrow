@@ -211,7 +211,7 @@ func TestStageBStaticSafety(t *testing.T) {
 		"fofAllowUndo", "fofxRecycleOnDelete", "fofNoErrorUI", "fofxEarlyFailure",
 		"GetAnyOperationsAborted", "sinkPreDeleteItem", "sinkPostDeleteItem",
 		"tsfDeleteRecycleIfPossible", "notePostDelete", "SHQueryRecycleBinW",
-		"NukeOnDelete", "MaxCapacity", "NoRecycleFiles", "defaultBinPercent",
+		"NukeOnDelete", "MaxCapacity", "NoRecycleFiles", "defaultSafePercent",
 		"UnconfirmedError",
 	} {
 		if !strings.Contains(recText, want) {

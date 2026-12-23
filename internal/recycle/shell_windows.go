@@ -70,8 +70,16 @@ import (
 //     not disable the bin. Microsoft does not document these BitBucket value
 //     names on Microsoft Learn API pages (they are the shipped Windows Shell
 //     registry values); any unreadable or unexpected value fails closed.
-//     When MaxCapacity is absent Burrow uses Windows' default of about 5% of
-//     the drive's capacity.
+//     When MaxCapacity is absent Burrow does NOT trust any Windows default
+//     (measured on one PC: 2.7% of C:, 5.06% of D:). Instead it applies its
+//     own safety margin: the item's recursive size must be at most 1% of the
+//     volume size (defaultSafePercent). This is a Burrow rule, not a Windows
+//     one; anything larger is left alone ("too large to be sure it fits").
+//   - Burrow itself never calls a permanent-delete function here. It asks
+//     Windows to move the item to the Recycle Bin and reports "Moved" only when
+//     that is confirmed; whether Windows itself could still delete an item it
+//     cannot recycle is not established, so any doubt is reported as
+//     "Not confirmed".
 type ShellBin struct {
 	env shellEnv
 }
@@ -91,7 +99,10 @@ const (
 	tsfDeleteRecycleIfPossible = 0x00000080
 	sigdnFileSysPath           = 0x80058000
 
-	defaultBinPercent = 5 // Windows' default maximum: about 5% of each drive
+	// defaultSafePercent is Burrow's own safety margin when a volume has no
+	// explicit MaxCapacity: an item may be at most this percent of the volume.
+	// It is not a Windows rule (the Windows default varies by PC).
+	defaultSafePercent = 1
 
 	sOK          = 0x00000000
 	eAbort       = 0x80004004
@@ -106,7 +117,8 @@ type binSettings struct {
 	// NukeOnDelete is true when "Don't move files to the Recycle Bin" is on
 	// (per-volume NukeOnDelete or policy NoRecycleFiles).
 	NukeOnDelete bool
-	// MaxCapacityMB is the per-volume limit in MB; nil means default (5%).
+	// MaxCapacityMB is the per-volume limit in MB; nil means no explicit value
+	// (Burrow then applies its 1% safety margin).
 	MaxCapacityMB *uint32
 }
 
@@ -133,10 +145,12 @@ type shellEnv interface {
 	performRecycle(path string) (shellOpResult, error)
 	probeLock(path string, isDir bool) error
 	pathExists(path string) bool
+	fixedDrive(path string) bool
 }
 
-// Move puts one path in the Recycle Bin or returns a plain error / an
-// UnconfirmedError. It never falls back to a permanent delete.
+// Move asks Windows to move one path to the Recycle Bin. It returns nil only
+// when the move is confirmed; otherwise a plain error (left alone) or an
+// UnconfirmedError. Burrow itself never calls a permanent-delete function.
 func (b *ShellBin) Move(path string) error {
 	env := b.env
 	if env == nil {
@@ -147,7 +161,7 @@ func (b *ShellBin) Move(path string) error {
 
 func shellMove(env shellEnv, path string) error {
 	clean := filepath.Clean(path)
-	if !filepath.IsAbs(clean) || strings.HasPrefix(clean, `\\`) || !FixedDrive(clean) {
+	if !filepath.IsAbs(clean) || strings.HasPrefix(clean, `\\`) || !env.fixedDrive(clean) {
 		return NewUserError("It is not on a local fixed drive, so the Recycle Bin can't take it.")
 	}
 	if err := checkPathLength(clean); err != nil {
@@ -195,22 +209,28 @@ func shellMove(env shellEnv, path string) error {
 		return NewUserError("The Recycle Bin is turned off for this drive.")
 	}
 	var maxBytes int64
-	if st.MaxCapacityMB != nil {
+	explicitCap := st.MaxCapacityMB != nil
+	if explicitCap {
 		if *st.MaxCapacityMB == 0 {
 			return NewUserError("The Recycle Bin is turned off for this drive.")
 		}
 		maxBytes = int64(*st.MaxCapacityMB) * 1024 * 1024
 	} else {
+		// No explicit cap: do not trust a Windows default; fail closed with
+		// Burrow's own 1% safety margin.
 		total, terr := env.volumeTotalBytes(root)
 		if terr != nil || total <= 0 {
 			return NewUserError("Burrow could not check this drive's Recycle Bin limit, so it left it alone.")
 		}
-		maxBytes = total / 100 * defaultBinPercent
+		maxBytes = total / 100 * defaultSafePercent
 	}
 	if maxBytes <= 0 {
 		return NewUserError("The Recycle Bin is too small for anything on this drive.")
 	}
 	if tree.Size > maxBytes {
+		if !explicitCap {
+			return NewUserError(TooLargeToBeSureMsg)
+		}
 		return NewUserError("It is larger than this drive's Recycle Bin limit.")
 	}
 	before, qerr := env.queryBin(root)
@@ -218,10 +238,15 @@ func shellMove(env shellEnv, path string) error {
 		return NewUserError("Burrow could not read the Recycle Bin for this drive, so it left it alone.")
 	}
 	res, perr := env.performRecycle(clean)
-	if perr != nil {
-		return perr
-	}
-	if res.Aborted {
+	if perr != nil || res.Aborted {
+		// The shell reported an error or an abort. If the item is gone anyway
+		// it may have been deleted permanently: never report that as left.
+		if !env.pathExists(clean) {
+			return NewUnconfirmedGoneError()
+		}
+		if perr != nil {
+			return perr
+		}
 		return NewUserError("Windows did not move it to the Recycle Bin.")
 	}
 	// Positive confirmation: original path gone, sink saw it recycled, and the
@@ -389,6 +414,8 @@ func (realShellEnv) queryBin(root string) (binStats, error) {
 	return binStats{Size: info.i64Size, Count: info.i64NumItems}, nil
 }
 
+func (realShellEnv) fixedDrive(path string) bool { return FixedDrive(path) }
+
 func (realShellEnv) pathExists(path string) bool {
 	s, err := snapshotPath(path)
 	return err == nil && s.Exists
@@ -508,12 +535,17 @@ func sinkFor(this uintptr) *recycleSink {
 func toHR(r uintptr) uintptr { return uintptr(int32(uint32(r))) }
 
 func sinkQueryInterface(this, riid, ppv uintptr) uintptr {
+	if ppv == 0 {
+		return eNoInterface
+	}
 	s := sinkFor(this)
-	if s == nil || riid == 0 || ppv == 0 {
+	if s == nil || riid == 0 {
+		*(*uintptr)(ptrFromUintptr(ppv)) = 0
 		return eNoInterface
 	}
 	g := *(*windows.GUID)(ptrFromUintptr(riid))
 	if g != iidIUnknown && g != iidSink {
+		*(*uintptr)(ptrFromUintptr(ppv)) = 0
 		return eNoInterface
 	}
 	*(*uintptr)(ptrFromUintptr(ppv)) = this

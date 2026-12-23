@@ -1033,7 +1033,7 @@
       else if (d.do === 'reset-cancel') { ui.resetConfirm = false; draw(); }
       else if (d.do === 'reset') resetSettings();
       else if (d.do === 'settings-check') settingsCheckNow();
-      // clean and uninstall are not wired: version 1 never deletes.
+      // clean and uninstall have no action in this handler.
       return;
     }
     const drv = e.target.closest('[data-drive]');

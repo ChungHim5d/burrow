@@ -1,8 +1,10 @@
 // Package recycle holds the shared safety seam for moving files to the Windows
 // Recycle Bin: path snapshots (existence, type, size/mtime, file ID, reparse
 // flag), a no-follow tree walk, plain-English reasons, and the Bin interface.
-// Nothing in this package deletes permanently; os.Remove/RemoveAll never appear
-// here. The real Windows wrapper lives in shell_windows.go.
+// Burrow's code here never calls a permanent-delete function (os.Remove,
+// RemoveAll and DeleteFile never appear); it asks Windows to move items to the
+// Recycle Bin and reports "Moved" only when confirmed. The real Windows
+// wrapper lives in shell_windows.go.
 package recycle
 
 import (
@@ -15,8 +17,9 @@ import (
 	"time"
 )
 
-// Bin is the per-item Recycle Bin seam. Move must put the item in the Recycle
-// Bin or return an error; it must never permanently delete or fall back to it.
+// Bin is the per-item Recycle Bin seam. Move asks for the item to be moved to
+// the Recycle Bin and returns nil only when that is confirmed; implementations
+// must never call a permanent-delete function themselves.
 type Bin interface {
 	Move(path string) error
 }
@@ -339,8 +342,31 @@ func NewUnconfirmedError() error {
 	return &UnconfirmedError{Msg: UnconfirmedMsg}
 }
 
+// UnconfirmedGoneMsg is used when Windows reported an error or abort but the
+// item is gone anyway: it may have been deleted permanently.
+const UnconfirmedGoneMsg = "Windows reported a problem, but the item is gone and Burrow could not confirm it is in the Recycle Bin. It may have been deleted permanently; please check the Recycle Bin."
+
+// TooLargeToBeSureMsg is used when a drive has no explicit Recycle Bin size
+// and the item is above Burrow's 1% safety margin.
+const TooLargeToBeSureMsg = "Too large to be sure it fits in the Recycle Bin."
+
+// NewUnconfirmedGoneError builds the "gone after an error" unconfirmed error.
+func NewUnconfirmedGoneError() error {
+	return &UnconfirmedError{Msg: UnconfirmedGoneMsg}
+}
+
 // NotConfirmed formats the plain reason for an unconfirmed item.
 func NotConfirmed() string { return "Not confirmed: " + UnconfirmedMsg }
+
+// NotConfirmedFor formats the plain reason for an UnconfirmedError, keeping
+// its own message (for example "may have been deleted permanently").
+func NotConfirmedFor(err error) string {
+	var un *UnconfirmedError
+	if errors.As(err, &un) && strings.TrimSpace(un.Msg) != "" {
+		return "Not confirmed: " + un.Msg
+	}
+	return NotConfirmed()
+}
 
 // IsUnconfirmed reports whether err is an UnconfirmedError.
 func IsUnconfirmed(err error) bool {

@@ -382,3 +382,46 @@ func TestMoveSetupFilesRechecksSnapshot(t *testing.T) {
 		}
 	})
 }
+
+// An UnconfirmedError from the bin is its own outcome: never Moved, and a
+// retry must not report it as moved either.
+func TestMoveSetupFilesUnconfirmedNeverCountsAsMoved(t *testing.T) {
+	s := newSH(t)
+	p := s.file("unconf.msi", 7, 20*24*time.Hour)
+	view, err := s.mgr.ScanSetupFiles()
+	if err != nil || len(view.Items) != 1 {
+		t.Fatalf("scan = %+v, %v", view, err)
+	}
+	s.bin.UnconfirmPath(p)
+	res, err := s.mgr.MoveSetupFilesToRecycleBin([]string{view.Items[0].ID})
+	if err != nil || len(res.Moved) != 0 || len(res.Unconfirmed) != 1 || len(res.Failed) != 0 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if res.Unconfirmed[0].Reason != "Not confirmed: Windows reported it done but Burrow could not confirm it is in the Recycle Bin." {
+		t.Fatalf("reason = %q", res.Unconfirmed[0].Reason)
+	}
+	res2, _ := s.mgr.MoveSetupFilesToRecycleBin([]string{view.Items[0].ID})
+	if len(res2.Moved) != 0 {
+		t.Fatalf("retry reported unconfirmed item as moved: %+v", res2)
+	}
+}
+
+// A plain error with the file gone afterwards is Unconfirmed ("may have been
+// deleted permanently"), never Failed.
+func TestMoveSetupFilesPlainErrorButGoneIsUnconfirmed(t *testing.T) {
+	s := newSH(t)
+	p := s.file("gone.msi", 7, 20*24*time.Hour)
+	view, err := s.mgr.ScanSetupFiles()
+	if err != nil || len(view.Items) != 1 {
+		t.Fatalf("scan = %+v, %v", view, err)
+	}
+	s.bin.BeforeMove = func(path string) { _ = s.sb.Remove(path) }
+	s.bin.FailPath(p, syscall.Errno(5))
+	res, err := s.mgr.MoveSetupFilesToRecycleBin([]string{view.Items[0].ID})
+	if err != nil || len(res.Unconfirmed) != 1 || len(res.Failed) != 0 || len(res.Moved) != 0 {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if !strings.Contains(res.Unconfirmed[0].Reason, "deleted permanently") {
+		t.Fatalf("reason = %q", res.Unconfirmed[0].Reason)
+	}
+}

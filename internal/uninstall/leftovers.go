@@ -139,7 +139,10 @@ func resolvedLower(p string) string {
 	if p == "" {
 		return ""
 	}
-	return strings.ToLower(strings.TrimRight(filepath.Clean(resolveReal(p)), `\`))
+	// Expand 8.3 aliases (e.g. C:\Users\LONGNA~1\AppData) before and after
+	// following links so short spellings compare equal to the real folder.
+	r := resolveReal(longPathName(filepath.Clean(p)))
+	return strings.ToLower(strings.TrimRight(filepath.Clean(longPathName(r)), `\`))
 }
 
 // normalizeFolder returns a safe absolute folder path or "" if it should never
