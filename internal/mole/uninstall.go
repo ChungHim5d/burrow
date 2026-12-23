@@ -26,6 +26,17 @@ func (c *Client) UninstallList(ctx context.Context) ([]UninstallEntry, error) {
 	return ParseUninstallList(out)
 }
 
+// UninstallListRescan runs `mo uninstall --list --rescan`. In Mole 1.48.0
+// --rescan is a documented, read-only option (bin/uninstall.ps1:66, 1339,
+// 1627); with --list it only bypasses and refreshes Mole's 24-hour app cache.
+func (c *Client) UninstallListRescan(ctx context.Context) ([]UninstallEntry, error) {
+	out, err := c.run(ctx, "uninstall", DefaultListTimeout, "uninstall", "--list", "--rescan")
+	if err != nil {
+		return nil, err
+	}
+	return ParseUninstallList(out)
+}
+
 // ParseUninstallList parses the JSON array printed by mo uninstall --list.
 func ParseUninstallList(data []byte) ([]UninstallEntry, error) {
 	const cmd = "uninstall"

@@ -33,6 +33,7 @@ type config struct {
 	PidFile         string       `json:"pidFile"`
 	RealDelete      []string     `json:"realDelete"`
 	RealErrorOut    string       `json:"realErrorOut"`
+	UninstallList   string       `json:"uninstallList,omitempty"`
 	DryRunCounter   *int         `json:"dryRunCounter,omitempty"` // unused; kept JSON-compatible
 }
 
@@ -168,6 +169,21 @@ func main() {
 	logCall(args)
 	cfg := loadConfig()
 	root := os.Getenv("BURROW_SANDBOX_ROOT")
+
+	// uninstall --list [--rescan]: read-only inventory replay (never runs an uninstaller).
+	if len(args) >= 2 && args[0] == "uninstall" && args[1] == "--list" {
+		onlyList := len(args) == 2 || (len(args) == 3 && args[2] == "--rescan")
+		if !onlyList {
+			fmt.Fprintf(os.Stderr, "fakemo: unsupported uninstall flags %q\n", args)
+			os.Exit(98)
+		}
+		out := cfg.UninstallList
+		if out == "" {
+			out = "[]"
+		}
+		fmt.Print(out)
+		return
+	}
 
 	if len(args) == 1 && args[0] == "--version" {
 		fmt.Println("Mole version 1.48.0")

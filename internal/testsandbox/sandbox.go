@@ -47,6 +47,7 @@ type MoConfig struct {
 	PidFile         string       `json:"pidFile"`
 	RealDelete      []string     `json:"realDelete"`
 	RealErrorOut    string       `json:"realErrorOut"`
+	UninstallList   string       `json:"uninstallList,omitempty"`
 }
 
 // MoCall is one recorded fake mo invocation.
@@ -536,6 +537,8 @@ func (f *FakeRecycle) Requests() []string { return append([]string{}, f.moved...
 type FakeRegistry struct {
 	mu   sync.Mutex
 	Data map[string]map[string]string
+	// FailSubKeys makes SubKeys return an error (ownership fail-closed tests).
+	FailSubKeys bool
 }
 
 func NewFakeRegistry() *FakeRegistry { return &FakeRegistry{Data: map[string]map[string]string{}} }

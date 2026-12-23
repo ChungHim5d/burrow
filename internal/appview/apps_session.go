@@ -53,6 +53,7 @@ func AppsCachePath() string {
 type AppsSession struct {
 	mu          sync.Mutex
 	list        AppsListFunc
+	rescan      AppsListFunc // used by StartRescan (mo uninstall --list --rescan) when set
 	cachePath   string
 	now         func() time.Time
 	cacheLoaded bool
@@ -155,9 +156,27 @@ func (s *AppsSession) Apps() []AppView {
 	return out
 }
 
+// SetRescanFunc sets the function StartRescan uses (mo uninstall --list
+// --rescan). Without it StartRescan falls back to the normal list function.
+func (s *AppsSession) SetRescanFunc(fn AppsListFunc) {
+	s.mu.Lock()
+	s.rescan = fn
+	s.mu.Unlock()
+}
+
 // Start begins a background list scan. Calling Start while a scan is already
 // running does nothing. The previous/cached list stays available meanwhile.
 func (s *AppsSession) Start(parent context.Context) {
+	s.startWith(parent, false)
+}
+
+// StartRescan begins a background list scan that bypasses Mole's 24-hour
+// cache when a rescan function is set.
+func (s *AppsSession) StartRescan(parent context.Context) {
+	s.startWith(parent, true)
+}
+
+func (s *AppsSession) startWith(parent context.Context, force bool) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -166,6 +185,10 @@ func (s *AppsSession) Start(parent context.Context) {
 	if s.scanning {
 		s.mu.Unlock()
 		return
+	}
+	fn := s.list
+	if force && s.rescan != nil {
+		fn = s.rescan
 	}
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
@@ -177,18 +200,40 @@ func (s *AppsSession) Start(parent context.Context) {
 	s.cancel = cancel
 	s.done = done
 	s.mu.Unlock()
-	go s.run(ctx, cancel, done)
+	go s.run(ctx, cancel, done, fn)
 }
 
-func (s *AppsSession) run(ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+// MarkRemoved drops one app from the held list and the saved cache (used
+// after the registry says an uninstalled app is gone, before the rescan
+// finishes).
+func (s *AppsSession) MarkRemoved(id string) {
+	s.mu.Lock()
+	s.loadCacheLocked()
+	if !s.hasList {
+		s.mu.Unlock()
+		return
+	}
+	out := make([]AppView, 0, len(s.apps))
+	for _, a := range s.apps {
+		if a.ID != id {
+			out = append(out, a)
+		}
+	}
+	s.apps = out
+	at := s.scannedAt
+	s.mu.Unlock()
+	s.saveCache(out, at)
+}
+
+func (s *AppsSession) run(ctx context.Context, cancel context.CancelFunc, done chan struct{}, fn AppsListFunc) {
 	defer close(done)
 	defer cancel()
 	var entries []mole.UninstallEntry
 	var err error
-	if s.list == nil {
+	if fn == nil {
 		err = errors.New("apps: no list function")
 	} else {
-		entries, err = s.list(ctx)
+		entries, err = fn(ctx)
 	}
 
 	s.mu.Lock()
