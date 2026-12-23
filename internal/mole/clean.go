@@ -114,7 +114,8 @@ func (c *Client) CleanDryRun(ctx context.Context) (CleanResult, error) {
 		listPath = p
 	}
 	start := c.now()
-	out, err := c.run(ctx, "clean", DefaultCleanTimeout, "clean", "--dry-run")
+	// MOLE_DRY_RUN=1 makes Mole's own dry-run check explicit as well as the flag.
+	out, err := c.runEnv(ctx, "clean", DefaultCleanTimeout, []string{"MOLE_DRY_RUN=1"}, "clean", "--dry-run")
 	if err != nil {
 		return CleanResult{}, err
 	}

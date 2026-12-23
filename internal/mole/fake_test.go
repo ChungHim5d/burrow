@@ -162,6 +162,66 @@ func runFake(mode string) int {
 	case "fail":
 		fmt.Fprintln(os.Stderr, "boom: simulated failure")
 		return 1
+	case "clean-real":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Print("\x1b[1;35m➤ User essentials\x1b[0m\n" +
+			"  \x1b[0;32m✓ \x1b[0mTemporary files \x1b[0;32m(3 items, 7.4MB)\x1b[0m\n" +
+			strings.Repeat("=", 70) + "\n" +
+			"\x1b[0;34mCleanup complete\x1b[0m\n" +
+			"Removed: \x1b[0;32m7.4MB\x1b[0m | Items: 3\n" +
+			"Free space: 100.01GB\n")
+		return 0
+	case "clean-real-env":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Printf("MOLE_DRY_RUN=%s\n", os.Getenv("MOLE_DRY_RUN"))
+		return 0
+	case "clean-real-fail":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Print("  ✗ Cleanup error: simulated failure\n")
+		return 1
+	case "clean-real-garbage":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		fmt.Print("(((( random garbage ))))\n")
+		return 0
+	case "clean-real-hang":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if pidFile := os.Getenv("MOLE_FAKE_PID"); pidFile != "" {
+			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o644)
+		}
+		ms := 30000
+		if v := os.Getenv("MOLE_FAKE_SLEEP_MS"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				ms = n
+			}
+		}
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		fmt.Print("Cleanup complete\nRemoved: 1.0KB | Items: 1\n")
+		return 0
+	case "clean-dry-env":
+		if err := expectArgs("clean", "--dry-run"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if target := os.Getenv("MOLE_FAKE_LIST"); target != "" {
+			_ = os.WriteFile(target, []byte("# test\nC:\\fake\\x.tmp\n"), 0o644)
+		}
+		fmt.Printf("MOLE_DRY_RUN=%s\n", os.Getenv("MOLE_DRY_RUN"))
+		return 0
 	default:
 		fmt.Fprintln(os.Stderr, "unknown fake mode", mode)
 		return 9

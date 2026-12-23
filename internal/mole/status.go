@@ -202,7 +202,7 @@ func (c *Client) runStatus(ctx context.Context, interval, idle time.Duration, ou
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	cmd := c.newCommand(runCtx, path, "status", "--watch", "--interval="+intervalArg(interval))
+	cmd := c.newCommand(runCtx, path, nil, "status", "--watch", "--interval="+intervalArg(interval))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		sendEvent(ctx, out, StatusEvent{Err: parseErr("status", "cannot read output: %v", err)})

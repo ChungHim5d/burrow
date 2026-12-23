@@ -23,6 +23,10 @@ var ErrNotInstalled = errors.New("mole: Mole is not installed")
 // ErrTimeout is returned when a command runs past its time limit.
 var ErrTimeout = errors.New("mole: command timed out")
 
+// ErrCleanRunning is returned when a kill or path change is refused because a
+// real mo clean is still running. Nothing may kill or redirect that process.
+var ErrCleanRunning = errors.New("mole: a real clean is running")
+
 // Default time limits per command.
 const (
 	DefaultVersionTimeout = 15 * time.Second
@@ -92,16 +96,35 @@ type Client struct {
 
 	procMu sync.Mutex
 	procs  map[*os.Process]struct{}
+	// realProc is the running real `mo clean` process, if any. KillAll and
+	// SetMoPath refuse while it is non-nil.
+	realProc   *os.Process
+	realActive bool
 
 	pathMu sync.RWMutex
 }
 
 // SetMoPath changes the mo.exe Burrow uses (a location chosen in Settings).
-// Empty returns to finding mo.exe automatically.
-func (c *Client) SetMoPath(path string) {
+// Empty returns to finding mo.exe automatically. It is refused with
+// ErrCleanRunning while a real clean is running.
+func (c *Client) SetMoPath(path string) error {
+	c.procMu.Lock()
+	running := c.realProc != nil || c.realActive
+	c.procMu.Unlock()
+	if running {
+		return ErrCleanRunning
+	}
 	c.pathMu.Lock()
 	c.MoPath = path
 	c.pathMu.Unlock()
+	return nil
+}
+
+// CleanRunning reports whether a real `mo clean` process is still running.
+func (c *Client) CleanRunning() bool {
+	c.procMu.Lock()
+	defer c.procMu.Unlock()
+	return c.realProc != nil || c.realActive
 }
 
 func (c *Client) moPath() string {
@@ -134,8 +157,13 @@ func (c *Client) untrack(p *os.Process) {
 
 // KillAll stops the process tree of every mo command this client started.
 // The app calls it on shutdown so closing during a scan leaves no mo behind.
-func (c *Client) KillAll() {
+// While a real clean is running it kills nothing and returns ErrCleanRunning.
+func (c *Client) KillAll() error {
 	c.procMu.Lock()
+	if c.realProc != nil || c.realActive {
+		c.procMu.Unlock()
+		return ErrCleanRunning
+	}
 	ps := make([]*os.Process, 0, len(c.procs))
 	for p := range c.procs {
 		ps = append(ps, p)
@@ -144,6 +172,7 @@ func (c *Client) KillAll() {
 	for _, p := range ps {
 		killTree(p)
 	}
+	return nil
 }
 
 func (c *Client) now() time.Time {
@@ -198,12 +227,13 @@ func (e *timeoutError) Unwrap() []error {
 }
 
 // newCommand prepares a hidden child process for mo.
-func (c *Client) newCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+func (c *Client) newCommand(ctx context.Context, path string, extraEnv []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Args = append([]string{path}, args...)
 	cmd.SysProcAttr = hiddenProcAttr()
-	if len(c.ExtraEnv) > 0 {
+	if len(c.ExtraEnv) > 0 || len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), c.ExtraEnv...)
+		cmd.Env = append(cmd.Env, extraEnv...)
 	}
 	cmd.Cancel = func() error {
 		killTree(cmd.Process)
@@ -216,6 +246,10 @@ func (c *Client) newCommand(ctx context.Context, path string, args ...string) *e
 // run executes one command and returns stdout. Cancellation kills the whole
 // process tree.
 func (c *Client) run(ctx context.Context, command string, defTimeout time.Duration, args ...string) ([]byte, error) {
+	return c.runEnv(ctx, command, defTimeout, nil, args...)
+}
+
+func (c *Client) runEnv(ctx context.Context, command string, defTimeout time.Duration, extraEnv []string, args ...string) ([]byte, error) {
 	path, err := c.resolve()
 	if err != nil {
 		return nil, err
@@ -224,7 +258,7 @@ func (c *Client) run(ctx context.Context, command string, defTimeout time.Durati
 	runCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 
-	cmd := c.newCommand(runCtx, path, args...)
+	cmd := c.newCommand(runCtx, path, extraEnv, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
