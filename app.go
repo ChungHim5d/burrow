@@ -13,6 +13,7 @@ import (
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"Burrow/internal/appview"
+	"Burrow/internal/clean"
 	"Burrow/internal/icons"
 	"Burrow/internal/mole"
 	"Burrow/internal/settings"
@@ -34,14 +35,15 @@ type Actions struct {
 
 // InitPayload is sent once at launch.
 type InitPayload struct {
-	Now           string            `json:"now"`
-	Actions       Actions           `json:"actions"`
-	Update        *update.Notice    `json:"update"` // cached notice from the last real check, or null
-	Disabled      map[string]string `json:"disabled"`
-	BurrowVersion string            `json:"burrowVersion"`
-	Settings      settings.Settings `json:"settings"`
-	Drive         appview.DriveView `json:"drive"`
-	Debug         bool              `json:"debug"` // true when BURROW_LOG_FILE is set
+	Now              string                 `json:"now"`
+	Actions          Actions                `json:"actions"`
+	Update           *update.Notice         `json:"update"` // cached notice from the last real check, or null
+	Disabled         map[string]string      `json:"disabled"`
+	BurrowVersion    string                 `json:"burrowVersion"`
+	Settings         settings.Settings      `json:"settings"`
+	Drive            appview.DriveView      `json:"drive"`
+	Debug            bool                   `json:"debug"` // true when BURROW_LOG_FILE is set
+	CleanInterrupted *clean.InterruptedView `json:"cleanInterrupted"`
 }
 
 // CleanResponse is the preview returned by LoadClean.
@@ -91,6 +93,9 @@ type App struct {
 	watchOnce sync.Once
 
 	cleanMu     sync.Mutex
+	cleanOnce   sync.Once
+	cleanMgr    *clean.Manager
+	cleanGuard  func(op, path string) error
 	appsSession *appview.AppsSession
 	historyMu   sync.Mutex
 
@@ -193,8 +198,16 @@ func (a *App) startup(ctx context.Context) {
 }
 
 // beforeClose and shutdown make sure no mo process outlives the window,
-// including a disk scan that is still running.
+// including a disk scan that is still running. While a real clean is running
+// closing is blocked (return true) and the UI is told why.
 func (a *App) beforeClose(ctx context.Context) bool {
+	if a.cleanIsRunning() {
+		msg := a.cleanManager().NoteCloseBlocked()
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "clean-close-blocked", msg)
+		}
+		return true
+	}
 	a.stopAll()
 	return false
 }
@@ -204,6 +217,11 @@ func (a *App) shutdown(ctx context.Context) {
 }
 
 func (a *App) stopAll() {
+	// Never cancel or kill anything while a real clean is running: the clean
+	// must run to the end (Mole deletes permanently with no resume).
+	if a.cleanIsRunning() {
+		return
+	}
 	if a.rootCancel != nil {
 		a.rootCancel()
 	}
@@ -214,7 +232,7 @@ func (a *App) stopAll() {
 		a.appsSession.Close()
 	}
 	if a.client != nil {
-		a.client.KillAll()
+		_ = a.client.KillAll()
 	}
 }
 
@@ -225,14 +243,15 @@ func (a *App) Init() InitPayload {
 	s := a.ensureSettingsLoaded()
 	a.disk.SetDefaultDrive(s.DefaultDrive)
 	return InitPayload{
-		Now:           time.Now().Format("2006-01-02"),
-		Actions:       Actions{Clean: false, Uninstall: false},
-		Update:        a.cachedNotice(),
-		Disabled:      a.disabledScreens(),
-		BurrowVersion: BurrowVersion,
-		Settings:      s,
-		Drive:         a.driveView(),
-		Debug:         os.Getenv("BURROW_LOG_FILE") != "",
+		Now:              time.Now().Format("2006-01-02"),
+		Actions:          Actions{Clean: false, Uninstall: false},
+		Update:           a.cachedNotice(),
+		Disabled:         a.disabledScreens(),
+		BurrowVersion:    BurrowVersion,
+		Settings:         s,
+		Drive:            a.driveView(),
+		Debug:            os.Getenv("BURROW_LOG_FILE") != "",
+		CleanInterrupted: a.cleanManager().Interrupted(),
 	}
 }
 

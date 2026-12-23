@@ -127,7 +127,7 @@ func (a *App) ensureSettingsLoaded() settings.Settings {
 			} else {
 				a.molePathStale = true
 				a.appSettings.MolePath = ""
-				a.client.SetMoPath("")
+				_ = a.client.SetMoPath("")
 				if a.settingsPath != "" {
 					_ = settings.Save(a.settingsPath, a.appSettings)
 				}
@@ -253,6 +253,9 @@ func (a *App) SetLastPage(page string) error {
 // ResetSettings saves the defaults and removes %LOCALAPPDATA%\Burrow\icons
 // when it exists. Logs are kept.
 func (a *App) ResetSettings() (SettingsState, error) {
+	if a.cleanIsRunning() {
+		return a.GetSettings(), errors.New("Clean is running. Settings can't be reset until it finishes.")
+	}
 	a.ensureSettingsLoaded()
 	a.settingsMu.Lock()
 	path, icons, win := a.settingsPath, a.iconsDir, a.windowsDrive
@@ -263,7 +266,7 @@ func (a *App) ResetSettings() (SettingsState, error) {
 	a.settingsLoaded = true
 	a.molePathStale = false
 	a.settingsMu.Unlock()
-	a.client.SetMoPath("")
+	_ = a.client.SetMoPath("")
 	a.disk.SetDefaultDrive(def.DefaultDrive)
 	if a.icons != nil {
 		a.icons.ClearMemo()
@@ -280,7 +283,7 @@ func defaultValidateMole(ctx context.Context, path string) error {
 		return errors.New("that file could not be found")
 	}
 	c := &mole.Client{Timeout: 15 * time.Second}
-	c.SetMoPath(path)
+	_ = c.SetMoPath(path)
 	info, err := c.Version(ctx)
 	if err != nil {
 		return errors.New("it did not answer")
@@ -294,6 +297,9 @@ func defaultValidateMole(ctx context.Context, path string) error {
 // ChooseMoleLocation asks for a mo.exe with the native file dialog, checks it
 // by running only `mo --version`, and saves it when valid.
 func (a *App) ChooseMoleLocation() (SettingsState, error) {
+	if a.cleanIsRunning() {
+		return a.GetSettings(), errors.New("Clean is running. Mole's location can't be changed until it finishes.")
+	}
 	path, err := a.chooseFileFn(a.rootCtx)
 	if err != nil {
 		return a.GetSettings(), err
@@ -322,9 +328,13 @@ func (a *App) ChooseMoleLocation() (SettingsState, error) {
 	a.settingsLoaded = true
 	a.molePathStale = false
 	a.settingsMu.Unlock()
-	a.client.SetMoPath(path)
+	if err := a.client.SetMoPath(path); err != nil {
+		return a.GetSettings(), errors.New("Clean is running. Mole's location can't be changed until it finishes.")
+	}
 	// The status watch restarts with the new mo.exe path.
-	a.client.KillAll()
+	if err := a.client.KillAll(); err != nil {
+		return a.GetSettings(), errors.New("Clean is running. Mole's location can't be changed until it finishes.")
+	}
 	return a.GetSettings(), nil
 }
 

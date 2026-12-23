@@ -128,6 +128,9 @@ func (a *App) CheckUpdate(force bool) UpdateState {
 // RunUpdate starts updating Mole. It is only called when the user clicks
 // Update in the dialog; nothing runs automatically.
 func (a *App) RunUpdate() error {
+	if a.cleanIsRunning() {
+		return errors.New("Clean is running. Mole can't be updated until it finishes.")
+	}
 	a.updateMu.Lock()
 	if a.updateBusy {
 		a.updateMu.Unlock()
@@ -226,13 +229,20 @@ func (a *App) setDisabledLocked(m map[string]string) {
 // stopForUpdate stops every mo process this app started and pauses the
 // status watcher until the update finishes.
 func (a *App) stopForUpdate() {
+	// Refuse to stop any mo process while a real clean is running.
+	if a.cleanIsRunning() {
+		return
+	}
 	a.updateMu.Lock()
 	a.updating = true
 	a.updateMu.Unlock()
 
 	deadline := time.Now().Add(4 * time.Second)
 	for {
-		a.client.KillAll()
+		if a.cleanIsRunning() {
+			return
+		}
+		_ = a.client.KillAll()
 		if a.client.Active() == 0 {
 			// Watch briefly for a watcher restart racing with KillAll.
 			if !sleepCtx(a.rootCtx, 120*time.Millisecond) {
