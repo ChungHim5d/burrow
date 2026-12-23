@@ -28,7 +28,11 @@ type CleanRealResult struct {
 // DefaultCleanWaitDelay is how long CleanReal waits for mo's output pipes to
 // close after mo itself has exited. A child process mo left behind can hold
 // the pipes open; after this delay the run counts as finished with mo's own
-// exit code. It never applies while mo is still running.
+// exit code. It never applies while mo is still running: Wait has no Context
+// or deadline, so the timer starts only when the mo process exits, and
+// nothing here ever kills or signals mo. If a surviving child keeps the pipes
+// open longer than the delay, Burrow accepts mo's exit code as the result
+// (the child may keep running; Burrow does not kill it).
 const DefaultCleanWaitDelay = 30 * time.Second
 
 // CleanReal runs exactly `mo clean` with no other arguments, no shell, no
@@ -79,7 +83,10 @@ func (c *Client) CleanReal(onStart func(pid int), onLine func(line string)) Clea
 		delay = DefaultCleanWaitDelay
 	}
 	// WaitDelay starts counting only after mo itself has exited (there is no
-	// context/deadline), then closes the output pipes; it never stops mo.
+	// context/deadline), then closes the output pipes; it never stops mo. A
+	// child of mo holding the pipes after mo exited does not mark the clean
+	// finished while mo is still alive, and after mo exits the run uses mo's
+	// own exit code even if the child keeps the pipes open past the delay.
 	cmd.WaitDelay = delay
 
 	if err := cmd.Start(); err != nil {

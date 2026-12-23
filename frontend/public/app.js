@@ -548,7 +548,7 @@
   }
   function cleanTone(i) { return 'tone' + Math.min(i, 4); }
   function cleanNothing() {
-    return head('Nothing to clean', 'Mole checked its list of places and found nothing worth removing right now.') +
+    return head('Nothing to clean', 'Mole checked its own list of places, not whole drives, and found nothing worth removing right now.') +
       `<div class="diskbar">${cleanTabs('cleanup')}<span class="fresh small mut">Checked just now · <button class="linkbtn" data-do="clean-refresh">Check again</button></span></div>` +
       `<div class="state"><span class="done-mark">${TICK}</span><h2>All tidy</h2><span class="mut">Check again another day, or look at old setup files.</span>${btn('Check again', 'clean-refresh')}</div>`;
   }
@@ -590,7 +590,8 @@
     const sections = D.clean || [];
     const totalText = cleanTotal().text;
     const kept = ui.lastKept;
-    const bands = sections.map((c, i) => `<i class="${cleanTone(i)}" style="flex:${c.bytes != null ? c.bytes / 1024 ** 2 : 0.001} 1 0"></i>`).join('');
+    const bandsKnown = sections.length > 0 && sections.every(c => c.bytes != null && !c.atLeast);
+    const bands = bandsKnown ? sections.map((c, i) => `<i class="${cleanTone(i)}" style="flex:${Math.max(c.bytes / 1024 ** 2, 0.05)} 1 0"></i>`).join('') : '';
     const rows = sections.map((c, i) => {
       const open = ui.cleanOpen.has(c.id);
       const items = c.items || [];
@@ -605,11 +606,11 @@
     const err = ui.cleanError ? `<div class="callout warn">${WARN}<div>${esc(ui.cleanError)}</div></div>` : '';
     const fresh = D.cleanPreviewAt ? `Fresh preview ${esc(fmtWhen(Date.parse(D.cleanPreviewAt) || Date.now()))}` : 'Checked just now';
     return headNowrap(totalText === 'Unknown' ? 'How much can go is Unknown' : `${totalText} can go`,
-      `From ${plural(sections.length, 'place', 'places')}. Mole checks again right before cleaning.`,
+      `From ${plural(sections.length, 'place', 'places')}. Mole checks again right before cleaning. Checks Mole's own list of places, not whole drives.`,
       `<div class="act"><div>${btn(`Clean ${totalText}…`, 'clean-ask', 'main', !sections.length)}</div><span class="small mut">Deleted for good, not sent to the Recycle Bin.</span></div>`) +
       `<div class="diskbar">${cleanTabs('cleanup')}<span class="fresh small mut">${fresh} · <button class="linkbtn" data-do="clean-refresh">Check again</button></span></div>` +
       interruptCallout() + notice + err +
-      `<div class="bands" aria-hidden="true">${bands}</div><section class="glass panel list">${rows}</section>`;
+      (bands ? `<div class="bands" aria-hidden="true">${bands}</div>` : '') + `<section class="glass panel list">${rows}</section>`;
   }
   function setupView() {
     const S = D.setup || { items: [], loading: false, error: '' };
@@ -654,8 +655,8 @@
   function protectedPanel() {
     const K = D.kept || {};
     const data = K.data;
-    if (K.error) return `<section class="glass panel set"><h3>Protected places</h3><p class="small mut">${esc(K.error)}</p>${row('', '', `<button class="pbtn" data-do="open-protected">Open the list file</button>`)}</section>`;
-    if (!data) return `<section class="glass panel set"><h3>Protected places</h3><p class="small mut">Loading protected places…</p></section>`;
+    if (K.error) return `<section class="glass panel set" id="protected"><h3>Protected places</h3><p class="small mut">${esc(K.error)}</p>${row('', '', `<button class="pbtn" data-do="open-protected">Open the list file</button>`)}</section>`;
+    if (!data) return `<section class="glass panel set" id="protected"><h3>Protected places</h3><p class="small mut">Loading protected places…</p></section>`;
     const entries = data.entries || [];
     const rows = entries.map(e => {
       if (e.source === 'Added by Burrow') {
@@ -663,7 +664,7 @@
       }
       return `<li><span class="grow"><span class="med cut path" title="${esc(e.line)}"><bdi>${esc(e.line)}</bdi></span><span class="small mut">Added in the list file</span></span><span class="tag">In the file</span></li>`;
     }).join('');
-    return `<section class="glass panel set"><h3>Protected places</h3>
+    return `<section class="glass panel set" id="protected"><h3>Protected places</h3>
       <p class="small mut" style="margin:0 0 4px">Mole never cleans these. Places you keep from the Clean page appear here; Undo lets Mole clean them again.</p>
       <ul class="prot">${rows || '<li class="empty" style="border:0">Nothing kept yet. Use Keep this on the Clean page to protect a place.</li>'}</ul>
       <p class="note" style="margin:14px 0 6px">${INFO}<span>${esc(data.note || 'Mole also protects places built into Mole itself.')}</span></p>
@@ -682,7 +683,8 @@
     if (L.loading && !L.files.length) body = `<div class="state"><h2>Reading largest files…</h2><span class="mut">From the current Disk scan.</span></div>`;
     else if (L.error) body = `<div class="state"><h2>Could not read largest files</h2><span class="mut">${esc(L.error)}</span></div>`;
     else if (!L.files.length) body = `<div class="state"><h2>No largest files listed</h2><span class="mut">Scan Disk first to list the largest files.</span>${btn('Scan', 'scan', 'main')}</div>`;
-    else body = `<div class="big-list">${L.files.map((f, i) => `<div class="frow"><span class="rank num">${i + 1}</span><span class="ftile">${esc((f.name.match(/\.([a-z0-9]+)$/i) || [, 'file'])[1].slice(0, 4))}</span><span class="grow"><span class="med cut">${esc(f.name)}</span><span class="small mut cut path" title="${esc(f.parent || '')}"><bdi>${esc(f.parent || '')}</bdi></span>${f.note ? `<span class="small mut">${esc(f.note)}</span>` : ''}</span><span class="num">${f.size != null ? size(f.size) : 'Unknown'}</span><button class="pbtn" data-do="show-in-folder" data-id="${esc(f.id)}">Show in folder</button></div>`).join('')}</div>`;
+    else body = `<div style="padding:0 30px"><div class="listhead"><span>The ${L.files.length} largest files from this scan</span><span class="note" style="font-size:13px">${INFO}<span>Big doesn't mean safe to delete.</span></span></div></div>` +
+      `<div class="big-list">${L.files.map((f, i) => `<div class="frow"><span class="rank num">${i + 1}</span><span class="ftile">${esc((f.name.match(/\.([a-z0-9]+)$/i) || [, 'file'])[1].slice(0, 4))}</span><span class="grow"><span class="med cut">${esc(f.name)}</span><span class="small mut cut path" title="${esc(f.parent || '')}"><bdi>${esc(f.parent || '')}</bdi></span>${f.note ? `<span class="small mut">${esc(f.note)}</span>` : ''}</span><span class="num">${f.size != null ? size(f.size) : 'Unknown'}</span><button class="pbtn" data-do="show-in-folder" data-id="${esc(f.id)}">Show in folder</button></div>`).join('')}</div>`;
     return head(dv.free == null ? 'Free space Unknown' : size(dv.free) + ' free', dv.total != null && dv.free != null ? `${size(dv.total - dv.free)} of ${size(dv.total)} used` : 'Space used is Unknown', tools) +
       diskTabsHtml() + `<p class="small mut" style="margin:-14px 0 0">${esc(meta)}</p><div class="cols" style="grid-template-columns:minmax(0,1fr)"><section class="glass panel list-frame" style="grid-template-rows:minmax(0,1fr)">${body}</section></div>`;
   }
@@ -745,7 +747,7 @@
       if (!items.length) return resultHead(`${N} is uninstalled`, skipped.length ? 'Mole found no leftover files to offer. One folder was not offered — see below.' : 'Mole found no leftover files, so there is nothing else to do.') +
         (skipped.length ? `<div class="callout warn">${WARN}<div><b>Not offered</b><ul>${skipped.map(s => `<li>${esc(s.path)} — ${esc(s.reason)}</li>`).join('')}</ul></div></div>` : '') + foot(btn('Back to apps', 'app-back', 'main'));
       const totalKnown = items.every(it => it.size_bytes != null) ? sum(items, it => it.size_bytes) : null;
-      const rows = items.map(it => `<label><input type="checkbox" data-leftover-id="${esc(it.id)}" ${ui.leftoverSel.has(it.id) ? 'checked' : ''} aria-label="${esc(it.path)}"><span class="ftile">dir</span><span class="grow"><span class="med cut path" title="${esc(it.path)}"><bdi>${esc(it.path)}</bdi></span><span class="small mut cut">${esc(it.kind || '')}${it.note ? ' · <span class="tag">' + esc(it.note) + '</span>' : ''}${it.has_links ? ' · contains a link' : ''}</span></span><span class="big num">${it.size_bytes != null ? size(it.size_bytes) : 'Unknown'}</span></label>`).join('');
+      const rows = items.map(it => `<label><input type="checkbox" data-leftover-id="${esc(it.id)}" ${ui.leftoverSel.has(it.id) ? 'checked' : ''} aria-label="${esc(it.path)}"><span class="ftile">dir</span><span class="grow"><span class="med cut path" title="${esc(it.path)}"><bdi>${esc(it.path)}</bdi></span><span class="small mut cut">${esc(it.source || 'Burrow found')} · ${esc(it.kind || '')}${/Check first/i.test(it.note || '') ? ' · <span class="tag" title="' + esc(it.note) + '">Check first</span>' : ''}${it.note && !/Check first/i.test(it.note) ? ' · ' + esc(it.note) : ''}${it.has_links ? ' · contains a link' : ''}</span></span><span class="big num">${it.size_bytes != null ? size(it.size_bytes) : 'Unknown'}</span></label>`).join('');
       return `<header class="head"><div><h1>${esc(N)} is gone</h1><p>Mole found ${plural(items.length, 'leftover', 'leftovers')}${totalKnown != null ? ' (' + size(totalKnown) + ')' : ''}. Choose any to move to the Recycle Bin, or leave them all.</p></div><div class="act"><div>${btn('Leave them all', 'app-back')}${btn(picked.length ? `Move ${picked.length} to Recycle Bin…` : 'Move to Recycle Bin…', 'leftover-ask', 'main', !picked.length)}</div><span class="small mut">Chosen items go to the Recycle Bin.</span></div></header>` +
         `<section class="glass panel pick"><div class="listhead"><span>${picked.length ? `${picked.length} of ${items.length} chosen` : 'None chosen'}</span><span class="small">Settings and documents can hold your own work. If unsure, leave them.</span></div>${rows}</section>` +
         (skipped.length ? `<div class="callout warn">${WARN}<div><b>Not offered</b><ul>${skipped.map(s => `<li>${esc(s.path)} — ${esc(s.reason)}</li>`).join('')}</ul></div></div>` : '');
@@ -817,14 +819,13 @@
         const st = await call('GetCleanState');
         applyCleanState(st);
         if (st.run) D.cleanRun = st.run;
-        if (ui.section === 'clean') draw(false);
         if (st.phase === 'done' && st.run && st.run.status !== 'running') {
           stopCleanPoll();
-          D.cleanShowResult = true;
+          ui.cleanShowResult = true;
           if (D.load.history) D.load.history = { state: 'idle', error: '' };
-          if (ui.section === 'clean') draw(false);
         }
-      } catch (e) { /* keep polling */ }
+        if (ui.section === 'clean') draw(false);
+      } catch (e) { jsLog('console.error', 'pollClean ' + (e && (e.stack || e.message) || String(e))); }
     };
     cleanPoll = setInterval(tick, 500);
     tick();
@@ -1058,23 +1059,6 @@
     if (!statusInFlight) statusTimer = setTimeout(statusTick, 30);
   }
 
-  async function loadClean() {
-    D.load.clean = { state: 'loading', error: '' };
-    draw(true);
-    try {
-      const r = await call('LoadClean');
-      if (r.state === 'missing') D.load.clean = { state: 'missing', error: '' };
-      else if (r.state === 'error') D.load.clean = { state: 'error', error: r.error || 'Mole returned something Burrow could not read.' };
-      else {
-        D.clean = r.items || [];
-        D.cleanHeadline = { bytes: r.headlineBytes ?? null, items: r.itemCount ?? null };
-        D.cleanPlaces = r.places != null ? r.places : D.clean.length;
-        ui.off = new Set(); ui.cleanOpen = new Set();
-        D.load.clean = { state: D.clean.length ? 'ready' : 'empty', error: '' };
-      }
-    } catch (e) { D.load.clean = { state: 'error', error: errText(e) }; }
-    if (ui.section === 'clean') draw();
-  }
 
   function applyApps(p) {
     if (!p) return;
@@ -1448,7 +1432,7 @@
   // ----- Events -----
   document.addEventListener('click', e => {
     const openEl = e.target.closest('[data-clean-open]');
-    if (openEl) { const id = openEl.dataset.cleanOpen; ui.cleanOpen.has(id) ? ui.cleanOpen.delete(id) : ui.cleanOpen.add(id); draw(); return; }
+    if (openEl && !e.target.closest('button')) { const id = openEl.dataset.cleanOpen; ui.cleanOpen.has(id) ? ui.cleanOpen.delete(id) : ui.cleanOpen.add(id); draw(); return; }
     const setBtn = e.target.closest('[data-set-theme]');
     if (setBtn) { saveSettings({ theme: setBtn.dataset.setTheme }); return; }
     const b = e.target.closest('button');

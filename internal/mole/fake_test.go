@@ -233,6 +233,30 @@ func runFake(mode string) int {
 		}
 		time.Sleep(15 * time.Second)
 		return 0
+	case "clean-real-hang-with-child":
+		if err := expectArgs("clean"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if pidFile := os.Getenv("MOLE_FAKE_PID"); pidFile != "" {
+			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o644)
+		}
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), "MOLE_FAKE=hold-stdout")
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			return 4
+		}
+		ms := 800
+		if v := os.Getenv("MOLE_FAKE_SLEEP_MS"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil {
+				ms = n
+			}
+		}
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		fmt.Print("Cleanup complete\nRemoved: 1.0KB | Items: 1\n")
+		return 0
 	case "clean-real-release":
 		if err := expectArgs("clean"); err != nil {
 			fmt.Fprintln(os.Stderr, err)

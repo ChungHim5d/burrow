@@ -2,7 +2,7 @@
 
 # Burrow
 
-A look-only Windows desktop front-end for [Mole](https://github.com/tw93/Mole), the command-line PC cleanup tool.
+A calm Windows desktop front-end for [Mole](https://github.com/tw93/Mole), the command-line PC cleanup tool. It previews and runs Clean after you confirm, opens each app's own uninstaller, moves chosen leftovers and old setup files to the Recycle Bin, and reads Mole's protected list with backup and Undo for lines Burrow adds.
 
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6)
 ![Version](https://img.shields.io/badge/version-0.2.0-blue)
@@ -17,12 +17,15 @@ A look-only Windows desktop front-end for [Mole](https://github.com/tw93/Mole), 
 | Screen | What it does |
 |---|---|
 | **Status** | Live health score, CPU, memory, disks, network and busiest processes from `mo status --watch`. Pauses while minimised. Lists other mounted drives. |
-| **Disk** | Drive picker and folder scan via `mo analyze --json`, drill-down into folders, "Biggest files" for the selected folder, per-drive saved results with scan time, and a notice when Mole reports a partial scan. Removable and network drives are never scanned automatically. |
+| **Disk** | Drive picker and folder scan via `mo analyze --json`, drill-down into folders, **Layers / Largest files** (the 20 largest files from the scan, with **Show in folder** only — no delete; Windows system files are labelled "Used by Windows"), per-drive saved results with scan time, and a notice when Mole reports a partial scan. Removable and network drives are never scanned automatically. |
+| **Largest files** | On the Disk screen, a **Largest files** tab lists the 20 largest files from the scan (largest first), labels Windows page/hibernation files "Used by Windows", and offers **Show in folder** only — never a delete button. "Big doesn't mean safe to delete." |
 | **Apps** | Installed apps from `mo uninstall --list`, with search, details, **Open folder**, and each app's real icon (read from Windows icon data, cached as PNG, with a letter-tile fallback). Uninstall opens the app's own uninstaller, then offers leftovers after the registry says it is gone; each leftover is unticked until you choose it and moves to the Recycle Bin. Install folders that may hold your own files are not offered. |
-| **Clean** | Fresh `mo clean --dry-run` preview, then a real `mo clean` only after you confirm; keeps items out of Mole's protected list, shows honest progress and the result. Old setup files (`.msi` directly in Downloads, 14+ days old) can be moved to the Recycle Bin. |
+| **Clean** | Fresh `mo clean --dry-run` preview (Mole's own list of places, not whole drives), confirm dialog ("Deleted for good, not sent to the Recycle Bin."), then a real `mo clean` with no flags, no Cancel and no timeout; honest elapsed/places progress and result. **Keep this** adds full paths from `clean-list.txt` to Mole's protected list (`whitelist.txt`) with a backup and Undo, verified by a fresh dry run. Old setup files tab (`.msi` directly in Downloads, 14+ days old): unticked by default, moved to the Recycle Bin after confirm; a move Burrow cannot confirm is reported as **Not confirmed**, never as moved. |
 | **History** | Past cleanup sessions from `mo history --json`, counted in items (Mole's history stores no sizes). |
-| **Settings** | Theme (system, light, dark), glass effect, start page (including last page used), default drive, daily Mole update check, Mole location and install type, Mole's protected places list (read-only), log folder, reset, about. |
+| **Settings** | Theme (system, light, dark), glass effect, start page (including last page used), default drive, daily Mole update check, Mole location and install type, **Protected places** (live list from Mole's file: lines Burrow added can be Undone; the file's own lines are shown as "In the file" read-only; existing file lines are never edited or removed), log folder, reset, about. |
 | **Update notice** | Checks GitHub for a newer Windows build of Mole and shows release notes as plain text. Updating runs only when you click **Update** (Scoop, WinGet or `mo update`); nothing updates silently. |
+
+Burrow is Windows-only, unofficial (not affiliated with or endorsed by Mole or its author), and the installer is unsigned, so SmartScreen may warn.
 
 ## Screenshots
 
@@ -44,8 +47,8 @@ The screenshots below are from the approved design in [`design/`](design/README.
 - Arguments are passed as a list, never as a joined shell string; `mo.exe` runs hidden with per-command timeouts and its whole process tree is killed on cancel and on exit.
 - Read-only and dry-run commands wrapped: `mo status --watch --interval=2s`, `mo analyze --json <path>`, `mo uninstall --list` (and `--rescan`), `mo history --json --limit 200`, `mo clean --dry-run`, `mo --version`.
 - A real `mo clean` runs exactly `mo clean` with no other flags (never `--system` or `--whitelist`), only after your click and confirm on an unexpired preview whose protected list has not changed since. It has no cancel or timeout, closing the window is blocked while it runs, and a marker shows "Interrupted" if Burrow was ended mid-run.
-- Keeps write full paths only (never patterns) to Mole's `whitelist.txt` with a backup and undo; a fresh dry run checks the path is no longer listed, otherwise the backup is restored.
-- Burrow never runs `mo purge`, `mo optimize`, `mo remove`, `mo installer` or an interactive `mo uninstall`; uninstalling starts the app's own registered uninstaller, and leftovers/setup files move only to the Recycle Bin via Windows, never permanently.
+- **Keep this** writes full paths only (never patterns) to Mole's `whitelist.txt` with a backup in `%APPDATA%\Burrow\backups` and an Undo for the exact line Burrow added; a fresh dry run checks the path is no longer listed, otherwise the backup is restored. Protected places in Settings are editable only for lines Burrow added; lines already in the file are read-only. Any whitelist change invalidates the preview.
+- Burrow never runs `mo purge`, `mo optimize`, `mo remove`, `mo installer` or an interactive `mo uninstall`; uninstalling starts the app's own registered uninstaller, and leftover folders/setup files move only to the Recycle Bin via Windows, never permanently. A move Windows cannot confirm is listed as **Not confirmed**, never as moved. Leftover folders that may hold your own files (saves, savegames, roms, projects, documents, virtual disks) are not offered and the reason is shown.
 - No administrator rights are requested. Burrow installs per user into `%LOCALAPPDATA%\Programs\Burrow`.
 - The uninstaller removes only the files Burrow installed, its own Start Menu shortcut and its icon cache (PNG files only), and removes the install folder only when it is empty. Mole and its settings are never touched.
 - Mole is updated only after the user clicks **Update**; the check itself never changes anything.
@@ -86,11 +89,18 @@ go test ./internal/...     # required before each commit
 ```
 main.go, app*.go         Wails entry point and bound backend methods
 wails.json               Wails project config (name, version 0.2.0, frontend scripts)
-internal/mole/           Locates mo.exe, runs allowed commands, parses their output
-internal/appview/        Screen state: status, disk hub, apps session, clean, history
+internal/mole/           Locates mo.exe, runs allowed commands, parses output; real `mo clean` runner
+internal/appview/        Screen state: status, disk hub, apps session, clean, history, largest files
+internal/clean/          Clean flow: fresh preview, confirm, run marker, progress/result, Keep/Undo
+internal/whitelist/      Mole's protected list: encoding-preserving edits, backups, kept.json, Undo
+internal/uninstall/      Uninstall flow: registry re-read, own uninstaller launch, leftovers scan/move
+internal/recycle/        Recycle Bin seam (IFileOperation) with snapshots, bin checks and Unconfirmed outcome
+internal/setupfiles/     Old .msi setup files in Downloads: read-only scan and Recycle Bin move
+internal/audit/          Test-time static scanner for permanent-delete/move/shell calls
 internal/update/         GitHub release check and Mole update steps
 internal/icons/          Read-only Windows icon lookup and PNG cache
 internal/settings/       Settings load, save, defaults and reset
+internal/testsandbox/    Test-only sandbox guard, fake mo and registry/Recycle fakes
 frontend/public/         Plain HTML, CSS and JavaScript interface
 frontend/index.html      Frontend entry page
 build/windows/installer/ NSIS installer and uninstaller scripts

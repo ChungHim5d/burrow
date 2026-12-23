@@ -14,7 +14,7 @@ func (a *App) setupManager() *setupfiles.Manager {
 			return
 		}
 		a.setupMgr = setupfiles.New(setupfiles.Config{
-			DownloadsDir: setupfiles.KnownFolderDownloads,
+			DownloadsDir: setupDownloadsDir,
 			Bin:          recycle.NewShellBin(),
 			Guard:        a.cleanGuard,
 		})
