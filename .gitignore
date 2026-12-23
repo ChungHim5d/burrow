@@ -2,6 +2,7 @@
 build/bin/
 frontend/dist/
 node_modules/
+frontend/package.json.md5
 *.exe
 *.log
 
