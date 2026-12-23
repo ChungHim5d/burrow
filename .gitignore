@@ -1,6 +1,7 @@
 # Build output
 build/bin/
 frontend/dist/
+frontend/wailsjs/go/
 node_modules/
 frontend/package.json.md5
 *.exe

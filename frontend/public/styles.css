@@ -116,12 +116,14 @@ thead th { padding-bottom: 12px; font-size: 13px; color: var(--mut); } tr > :fir
 .bands { height: 92px; display: flex; gap: 4px; } .bands i { min-width: 6px; border-radius: 14px; background: var(--tone); border: 1px solid transparent; transition: background-color .25s; } .bands i.off { background: none; border-color: var(--faint); }
 .tone0 { --tone: var(--acc); } .tone1 { --tone: color-mix(in oklab, var(--acc) 78%, var(--ground)); } .tone2 { --tone: color-mix(in oklab, var(--acc) 58%, var(--ground)); } .tone3 { --tone: color-mix(in oklab, var(--acc) 42%, var(--ground)); } .tone4 { --tone: color-mix(in oklab, var(--acc) 28%, var(--ground)); }
 .list { padding: 8px 34px; } .row { display: flex; align-items: center; gap: 18px; min-height: 68px; border-bottom: 1px solid var(--hair); cursor: pointer; } .row:last-child { border: 0; }
+.row.open { align-items: flex-start; padding: 12px 0; } .row.open > input { margin-top: 0; } .row.open .grow > .med { display: block; line-height: 20px; } .row.open > .big { line-height: 20px; } .row.open > .chip { margin-top: -4px; }
 .row input { width: 20px; height: 20px; margin: 0; accent-color: var(--acc); } .row .chip { width: 10px; height: 28px; border-radius: 4px; background: var(--tone); } .row .grow { flex: 1; min-width: 0; }
 .strata { position: relative; min-height: 440px; } .strata svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .strata path { stroke: var(--ground); stroke-width: 3; vector-effect: non-scaling-stroke; transition: opacity .25s; }
 .strata button { position: absolute; left: 0; width: 100%; padding: 0 28px; border: 0; background: none; display: flex; align-items: center; justify-content: space-between; letter-spacing: -.01em; }
 .strata button span { position: relative; top: -9px; } .strata button span + span { top: 9px; } .strata button[aria-pressed=true] { font-weight: 600; } .strata button.wide { font-size: 22px; }
 .detail { padding: 30px; display: flex; flex-direction: column; gap: 24px; } .detail .btn-line { margin-top: auto; }
+.list-frame { min-height: 0; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); }
 .applist { padding: 12px 14px; overflow: auto; min-height: 0; }
 main::-webkit-scrollbar, .applist::-webkit-scrollbar { width: 8px; height: 8px; }
 main::-webkit-scrollbar-track, .applist::-webkit-scrollbar-track { background: transparent; }

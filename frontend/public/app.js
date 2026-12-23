@@ -157,28 +157,10 @@
     clean() {
       const H = D.cleanHeadline || {};
       const total = H.bytes;
-      const on = D.clean.filter((_, i) => !ui.off.has(i));
-      const allOn = on.length === D.clean.length;
       const tone = i => 'tone' + Math.min(i, 4);
-      let headline, btnLabel;
-      if (allOn) {
-        // Everything ticked: keep Mole's Potential space headline.
-        headline = total == null ? 'Cleanup size Unknown' : `${size(total)} can go`;
-        btnLabel = 'Clean' + (total == null ? '' : ' ' + size(total));
-      } else if (!on.length) {
-        headline = 'Nothing selected';
-        btnLabel = 'Clean';
-      } else {
-        // Some unticked: sum the ticked sections ("About", or "At least" when
-        // any ticked section has unknown sizes; nothing known = Unknown).
-        const known = sum(on.filter(c => c.bytes != null), c => c.bytes);
-        const hasUnknown = on.some(c => c.bytes == null);
-        const hasAtLeast = on.some(c => c.atLeast);
-        const selText = known > 0 && (hasUnknown || hasAtLeast) ? `At least ${size(known)} selected` : known > 0 ? `About ${size(known)} selected` : 'Unknown selected';
-        headline = selText;
-        btnLabel = `Clean ${selText}`;
-      }
-      const sub = `From ${D.clean.length} ${D.clean.length === 1 ? 'place' : 'places'}. Nothing is removed until you say so.`;
+      const pick = window.CleanModel.summary(D.clean, ui.off, total, size);
+      const { headline, button: btnLabel, places } = pick;
+      const sub = `From ${places} ${places === 1 ? 'place' : 'places'}. Nothing is removed until you say so.`;
       const bands = D.clean.map((c, i) => `<i class="${tone(i)} ${ui.off.has(i) ? 'off' : ''}" style="flex:${c.bytes != null ? c.bytes / 1024 ** 2 : 0.001} 1 0"></i>`).join('');
       const items = n => `${n.toLocaleString('en-GB')} ${n === 1 ? 'item' : 'items'}`;
       const fileLabel = f => {
@@ -192,7 +174,7 @@
         const countText = c.count != null ? (c.countAtLeast ? `at least ${items(c.count)}` : items(c.count)) : null;
         const toggle = countText ? `Show details (${countText})` : 'Show details';
         const detailsHtml = open ? `<span class="small mut" style="display:block;margin:12px 0 4px;line-height:1.65">${details.map(fileLabel).join('<br>') || 'No details listed.'}</span>` : '';
-        return `<div class="row ${tone(i)}"${open ? ' style="padding:12px 0"' : ''}><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide details' : toggle}</span>${detailsHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
+        return `<div class="row ${tone(i)}${open ? ' open' : ''}"><input type="checkbox" id="c${i}" aria-label="${esc(c.name)}" data-clean="${i}" ${ui.off.has(i) ? '' : 'checked'}><span class="chip"></span><span class="grow" data-clean-open="${i}" role="button" tabindex="0" style="cursor:pointer"><span class="med">${esc(c.name)}</span><span class="small mut" style="display:block">${esc(c.note)} · ${open ? 'Hide details' : toggle}</span>${detailsHtml}</span><span class="big num" style="${c.atLeast ? 'font-size:16px' : ''}">${esc(amt)}</span></div>`;
       }).join('');
       return head(headline, sub) +
         `<div class="bands" aria-hidden="true">${bands}</div>
@@ -230,7 +212,7 @@
           const big = (D.biggestFiles && pick.id && D.biggestFiles[pick.id]) || [];
           const bigRows = big.slice(0, 5).map(f => `<div><div class="between" style="margin-bottom:8px"><span class="cut">${esc(f.name)}</span><span class="mut num" style="flex:none;white-space:nowrap">${size(f.size)}</span></div>${bar(f.size != null && pick.size > 0 ? Math.min(100, f.size / pick.size * 100) : 0)}</div>`).join('');
           body = '<span class="mut">Click this layer to see what is inside.</span>' +
-            `<div><div class="med" style="margin-bottom:14px">Biggest files</div>${bigRows || '<span class="mut small">No large files listed inside this folder.</span>'}</div>`;
+            `<div><div class="med" style="margin-bottom:14px">Biggest files</div><div style="display:flex;flex-direction:column;gap:18px">${bigRows || '<span class="mut small">No large files listed inside this folder.</span>'}</div></div>`;
         } else {
           body = '<span class="mut">This is a file.</span>';
         }
@@ -249,7 +231,7 @@
         return `<section class="detail" style="padding:20px 0 0" aria-live="polite"><h2>${esc(pick.name)}</h2><div class="huge" style="${pick.size_bytes == null ? 'font-size:34px' : ''}">${size(pick.size_bytes)}</div><dl>${rows}</dl><div class="btn-line"><div style="display:flex;gap:12px">${btn('Uninstall', 'uninstall', 'main', !D.actions.uninstall)}${btn('Open folder', 'open', '', !pick.hasFolder)}</div>${D.actions.uninstall ? '' : '<p class="small mut" style="margin:14px 0 0">Uninstalling comes later.</p>'}${err}</div></section>`;
       })();
       return head(`${list.length} apps installed`, 'Largest first. Choose one to see the details.', `<label class="glass search"><input id="search" type="search" aria-label="Search apps" placeholder="Search apps" value="${esc(ui.search)}"></label>`) +
-        `<div class="cols"><section class="glass panel applist" id="applist">${appListHtml(ui.appListScroll)}</section>${detail}</div>`;
+        `<div class="cols"><section class="glass panel list-frame"><div class="applist" id="applist">${appListHtml(ui.appListScroll)}</div></section>${detail}</div>`;
     },
     history() {
       const NAMES = { clean: 'Clean', purge: 'Project files', installer: 'Old installers', uninstall: 'Uninstall', optimize: 'Optimise' };

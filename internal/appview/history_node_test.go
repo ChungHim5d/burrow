@@ -21,3 +21,18 @@ func TestHistoryModelEmptyGuardWithNode(t *testing.T) {
 	}
 	t.Logf("%s", out)
 }
+
+// TestCleanModelWithNode runs the Node test for the Clean screen's ticked
+// place count and button labels. Skipped when Node is absent.
+func TestCleanModelWithNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH; JS clean model test skipped")
+	}
+	script := filepath.Join("testdata", "clean_model_test.js")
+	out, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node clean model test failed: %v\n%s", err, out)
+	}
+	t.Logf("%s", out)
+}
