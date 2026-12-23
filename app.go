@@ -18,6 +18,8 @@ import (
 	"Burrow/internal/icons"
 	"Burrow/internal/mole"
 	"Burrow/internal/settings"
+	"Burrow/internal/setupfiles"
+	"Burrow/internal/uninstall"
 	"Burrow/internal/update"
 )
 
@@ -100,6 +102,16 @@ type App struct {
 	appsSession *appview.AppsSession
 	historyMu   sync.Mutex
 
+	// Stage B: uninstall flow, setup files and largest files (ids only).
+	uninstallOnce sync.Once
+	uninstallMgr  *uninstall.Manager
+	setupOnce     sync.Once
+	setupMgr      *setupfiles.Manager
+	largestMu     sync.Mutex
+	largestSeq    int
+	largestPaths  map[string]string
+	selectFileFn  func(path string) error
+
 	// openFolder opens a checked folder; replaceable in tests.
 	openFolder func(path string) error
 
@@ -151,6 +163,7 @@ func NewApp() *App {
 		updateChecker:  &update.Checker{StatePath: update.DefaultStatePath()},
 		updateRunner:   update.ExecRunner{},
 		disabled:       map[string]string{},
+		largestPaths:   map[string]string{},
 	}
 	a.chooseFolderFn = func(ctx context.Context) (string, error) {
 		if a.ctx == nil {
@@ -176,6 +189,9 @@ func NewApp() *App {
 			return client.UninstallList(ctx)
 		},
 	)
+	a.appsSession.SetRescanFunc(func(ctx context.Context) ([]mole.UninstallEntry, error) {
+		return client.UninstallListRescan(ctx)
+	})
 	a.disk = appview.NewDiskHub(
 		func(ctx context.Context, path string) (mole.AnalyzeResult, error) {
 			return client.Analyze(ctx, path)
@@ -224,6 +240,12 @@ func (a *App) beforeClose(ctx context.Context) bool {
 		}
 		return true
 	}
+	if msg, busy := a.recycleBusyMessage(); busy {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "recycle-close-blocked", msg)
+		}
+		return true
+	}
 	a.stopAll()
 	return false
 }
@@ -246,6 +268,10 @@ func (a *App) stopAll() {
 	}
 	if a.appsSession != nil {
 		a.appsSession.Close()
+	}
+	if a.uninstallMgr != nil {
+		// Stops background polling only; a vendor uninstaller is never killed.
+		a.uninstallMgr.Shutdown()
 	}
 	if a.client != nil {
 		_ = a.client.KillAll()

@@ -131,6 +131,12 @@ func (a *App) RunUpdate() error {
 	if a.cleanIsRunning() {
 		return errors.New("Clean is running. Mole can't be updated until it finishes.")
 	}
+	if a.uninstallActive() {
+		return errors.New("An uninstall is in progress. Mole can't be updated until it finishes.")
+	}
+	if a.recycleBatchMoving() {
+		return errors.New("Files are being moved to the Recycle Bin. Mole can't be updated until they finish.")
+	}
 	a.updateMu.Lock()
 	if a.updateBusy {
 		a.updateMu.Unlock()

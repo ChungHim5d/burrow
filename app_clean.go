@@ -37,6 +37,12 @@ func (a *App) cleanMoBusy() (string, bool) {
 	if a.updateRunning() {
 		return "Mole is being updated. Wait for it to finish before running Clean.", true
 	}
+	if a.uninstallActive() {
+		return "An uninstall is in progress. Wait for it to finish before running Clean.", true
+	}
+	if a.recycleBatchMoving() {
+		return "Files are being moved to the Recycle Bin. Wait for that to finish before running Clean.", true
+	}
 	return "", false
 }
 

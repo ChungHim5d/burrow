@@ -33,6 +33,7 @@ func TestMoArgumentsAreAllowlisted(t *testing.T) {
 	allowedDashFlags := map[string]bool{
 		"--dry-run": true, "--version": true, "--json": true, "--list": true,
 		"--limit": true, "--watch": true, "--interval=2s": true, "--interval=": true,
+		"--rescan": true, // read-only with uninstall --list (Mole bin/uninstall.ps1:66,1339)
 	}
 	allowedExe := map[string]bool{
 		"explorer.exe": true, "taskkill": true, "cmd.exe": true,

@@ -256,6 +256,12 @@ func (a *App) ResetSettings() (SettingsState, error) {
 	if a.cleanIsRunning() {
 		return a.GetSettings(), errors.New("Clean is running. Settings can't be reset until it finishes.")
 	}
+	if a.uninstallActive() {
+		return a.GetSettings(), errors.New("An uninstall is in progress. Settings can't be reset until it finishes.")
+	}
+	if a.recycleBatchMoving() {
+		return a.GetSettings(), errors.New("Files are being moved to the Recycle Bin. Settings can't be reset until they finish.")
+	}
 	a.ensureSettingsLoaded()
 	a.settingsMu.Lock()
 	path, icons, win := a.settingsPath, a.iconsDir, a.windowsDrive
@@ -300,6 +306,12 @@ func (a *App) ChooseMoleLocation() (SettingsState, error) {
 	if a.cleanIsRunning() {
 		return a.GetSettings(), errors.New("Clean is running. Mole's location can't be changed until it finishes.")
 	}
+	if a.uninstallActive() {
+		return a.GetSettings(), errors.New("An uninstall is in progress. Mole's location can't be changed until it finishes.")
+	}
+	if a.recycleBatchMoving() {
+		return a.GetSettings(), errors.New("Files are being moved to the Recycle Bin. Mole's location can't be changed until they finish.")
+	}
 	path, err := a.chooseFileFn(a.rootCtx)
 	if err != nil {
 		return a.GetSettings(), err
@@ -320,6 +332,12 @@ func (a *App) ChooseMoleLocation() (SettingsState, error) {
 	// underneath a running clean.
 	if a.cleanIsRunning() {
 		return a.GetSettings(), errors.New("Clean is running. Mole's location can't be changed until it finishes.")
+	}
+	if a.uninstallActive() {
+		return a.GetSettings(), errors.New("An uninstall is in progress. Mole's location can't be changed until it finishes.")
+	}
+	if a.recycleBatchMoving() {
+		return a.GetSettings(), errors.New("Files are being moved to the Recycle Bin. Mole's location can't be changed until they finish.")
 	}
 	cur := a.ensureSettingsLoaded()
 	cur.MolePath = path
