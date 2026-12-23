@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"Burrow/internal/recycle"
 	"Burrow/internal/uninstall"
 )
 
@@ -181,12 +182,13 @@ var _ uninstall.Launcher = (*FakeLauncher)(nil)
 // a poison mode that reports success without moving (Burrow must treat that
 // as a failure after checking the path is gone).
 type FakeRecycleExt struct {
-	sb       *Sandbox
-	mu       sync.Mutex
-	attempts []string
-	moved    []string
-	fail     map[string]error
-	poison   map[string]bool
+	sb        *Sandbox
+	mu        sync.Mutex
+	attempts  []string
+	moved     []string
+	fail      map[string]error
+	poison    map[string]bool
+	unconfirm map[string]bool
 	// BeforeMove runs inside Move before anything is moved (tests use it to
 	// change the tree between re-check and move).
 	BeforeMove func(path string)
@@ -194,7 +196,7 @@ type FakeRecycleExt struct {
 
 // NewFakeRecycleExt creates a per-item fake Recycle Bin.
 func NewFakeRecycleExt(sb *Sandbox) *FakeRecycleExt {
-	return &FakeRecycleExt{sb: sb, fail: map[string]error{}, poison: map[string]bool{}}
+	return &FakeRecycleExt{sb: sb, fail: map[string]error{}, poison: map[string]bool{}, unconfirm: map[string]bool{}}
 }
 
 // FailPath makes Move return err for this exact path.
@@ -208,6 +210,14 @@ func (f *FakeRecycleExt) FailPath(path string, err error) {
 func (f *FakeRecycleExt) PoisonPath(path string) {
 	f.mu.Lock()
 	f.poison[path] = true
+	f.mu.Unlock()
+}
+
+// UnconfirmPath makes Move remove nothing and return an UnconfirmedError
+// (Windows said done but the bin could not be confirmed).
+func (f *FakeRecycleExt) UnconfirmPath(path string) {
+	f.mu.Lock()
+	f.unconfirm[path] = true
 	f.mu.Unlock()
 }
 
@@ -233,6 +243,7 @@ func (f *FakeRecycleExt) Move(path string) error {
 	f.attempts = append(f.attempts, path)
 	failErr := f.fail[path]
 	poison := f.poison[path]
+	unconfirmed := f.unconfirm[path]
 	hook := f.BeforeMove
 	f.mu.Unlock()
 	if hook != nil {
@@ -240,6 +251,9 @@ func (f *FakeRecycleExt) Move(path string) error {
 	}
 	if failErr != nil {
 		return failErr
+	}
+	if unconfirmed {
+		return recycle.NewUnconfirmedError()
 	}
 	if poison {
 		return nil

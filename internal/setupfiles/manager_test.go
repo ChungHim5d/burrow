@@ -173,18 +173,22 @@ func TestMoveSetupFilesSuccessFailuresPoisonStaleAndIdempotent(t *testing.T) {
 	if len(res.Moved) != 1 || res.Moved[0].Path != p1 {
 		t.Fatalf("moved = %+v", res.Moved)
 	}
-	if len(res.Failed) != 2 {
-		t.Fatalf("failed = %+v", res.Failed)
+	if len(res.Failed) != 1 || len(res.Unconfirmed) != 1 {
+		t.Fatalf("failed = %+v unconfirmed = %+v, want 1 each", res.Failed, res.Unconfirmed)
 	}
 	reasons := map[string]string{}
 	for _, f := range res.Failed {
 		reasons[f.Path] = f.Reason
 	}
+	uncon := map[string]string{}
+	for _, f := range res.Unconfirmed {
+		uncon[f.Path] = f.Reason
+	}
 	if reasons[p2] != "Not moved: Access was denied." {
 		t.Fatalf("access reason = %q", reasons[p2])
 	}
-	if reasons[p3] != "Not moved: The Recycle Bin did not take it." {
-		t.Fatalf("poison reason = %q", reasons[p3])
+	if uncon[p3] != "Not confirmed: Windows reported it done but Burrow could not confirm it is in the Recycle Bin." {
+		t.Fatalf("poison reason = %q", uncon[p3])
 	}
 	if _, err := os.Lstat(p1); !os.IsNotExist(err) {
 		t.Fatal("moved file still exists")

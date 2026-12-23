@@ -35,6 +35,14 @@ type Snapshot struct {
 	VolumeSerial    uint32
 	FileIndexHigh   uint32
 	FileIndexLow    uint32
+
+	// Recursive aggregate for folders, computed without following links:
+	// number of files, total bytes and the newest modification time of any
+	// entry inside. TreeKnown is false for plain files.
+	TreeKnown      bool
+	FileCount      int64
+	TotalSize      int64
+	NewestUnixNano int64
 }
 
 // Same reports whether two snapshots describe the same unchanged item.
@@ -54,15 +62,21 @@ func Same(a, b Snapshot) bool {
 		a.HasFileID == b.HasFileID &&
 		a.VolumeSerial == b.VolumeSerial &&
 		a.FileIndexHigh == b.FileIndexHigh &&
-		a.FileIndexLow == b.FileIndexLow
+		a.FileIndexLow == b.FileIndexLow &&
+		a.TreeKnown == b.TreeKnown &&
+		a.FileCount == b.FileCount &&
+		a.TotalSize == b.TotalSize &&
+		a.NewestUnixNano == b.NewestUnixNano
 }
 
 // TreeInfo is the bounded no-follow walk of a folder.
 type TreeInfo struct {
-	ItemCount  int64
-	Size       int64
-	HasReparse bool
-	Truncated  bool
+	ItemCount      int64
+	FileCount      int64
+	Size           int64
+	NewestUnixNano int64
+	HasReparse     bool
+	Truncated      bool
 }
 
 // FS is the read-only filesystem seam used by every scan and move re-check.
@@ -161,6 +175,9 @@ func (f *LocalFS) Tree(path string) (TreeInfo, error) {
 				continue
 			}
 			info.ItemCount++
+			if snap.ModTimeUnixNano > info.NewestUnixNano {
+				info.NewestUnixNano = snap.ModTimeUnixNano
+			}
 			if snap.Reparse {
 				info.HasReparse = true
 				continue
@@ -173,6 +190,7 @@ func (f *LocalFS) Tree(path string) (TreeInfo, error) {
 				walk(child, depth+1)
 				continue
 			}
+			info.FileCount++
 			info.Size += snap.Size
 			if info.ItemCount >= maxTreeItems || f.now().Sub(start) > maxTreeTime {
 				info.Truncated = true
@@ -195,7 +213,9 @@ func (f *LocalFS) Tree(path string) (TreeInfo, error) {
 		walk(path, 0)
 	} else {
 		info.ItemCount = 1
+		info.FileCount = 1
 		info.Size = snap.Size
+		info.NewestUnixNano = snap.ModTimeUnixNano
 	}
 	return info, nil
 }
@@ -254,6 +274,10 @@ func PlainReason(err error) string {
 	if errors.As(err, &ue) {
 		return ue.Msg
 	}
+	var un *UnconfirmedError
+	if errors.As(err, &un) {
+		return un.Msg
+	}
 	lower := strings.ToLower(err.Error())
 	switch {
 	case errors.Is(err, os.ErrPermission), errors.Is(err, syscall.Errno(errnoAccessDenied)),
@@ -291,12 +315,37 @@ type MoveItemResult struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// MoveResult lists what was moved, what was left alone (with a plain reason)
-// and what failed to move (with a plain reason). Nothing was deleted.
+// MoveResult lists what was moved, what was left alone (with a plain reason),
+// what failed to move, and what Windows reported done but could not be
+// confirmed to be in the Recycle Bin (never counted as moved).
 type MoveResult struct {
-	Moved  []MoveItemResult `json:"moved"`
-	Left   []MoveItemResult `json:"left"`
-	Failed []MoveItemResult `json:"failed"`
+	Moved       []MoveItemResult `json:"moved"`
+	Left        []MoveItemResult `json:"left"`
+	Failed      []MoveItemResult `json:"failed"`
+	Unconfirmed []MoveItemResult `json:"unconfirmed"`
+}
+
+// UnconfirmedError means the shell operation finished but Burrow could not
+// prove the item is in the Recycle Bin. It is never treated as moved.
+type UnconfirmedError struct{ Msg string }
+
+func (e *UnconfirmedError) Error() string { return e.Msg }
+
+// UnconfirmedMsg is the plain sentence for an unconfirmed recycle.
+const UnconfirmedMsg = "Windows reported it done but Burrow could not confirm it is in the Recycle Bin."
+
+// NewUnconfirmedError builds the standard "not confirmed" error.
+func NewUnconfirmedError() error {
+	return &UnconfirmedError{Msg: UnconfirmedMsg}
+}
+
+// NotConfirmed formats the plain reason for an unconfirmed item.
+func NotConfirmed() string { return "Not confirmed: " + UnconfirmedMsg }
+
+// IsUnconfirmed reports whether err is an UnconfirmedError.
+func IsUnconfirmed(err error) bool {
+	var ue *UnconfirmedError
+	return errors.As(err, &ue)
 }
 
 // NotMoved formats the plain reason shown for an item that stayed where it was.

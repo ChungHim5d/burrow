@@ -285,7 +285,7 @@ func (m *Manager) recheck(c *candidate, downloads string, now time.Time) string 
 // re-checked right before its move; failures leave the file in place and are
 // reported with a plain reason. Nothing is deleted permanently.
 func (m *Manager) MoveSetupFilesToRecycleBin(itemIDs []string) (recycle.MoveResult, error) {
-	result := recycle.MoveResult{Moved: []recycle.MoveItemResult{}, Left: []recycle.MoveItemResult{}, Failed: []recycle.MoveItemResult{}}
+	result := recycle.MoveResult{Moved: []recycle.MoveItemResult{}, Left: []recycle.MoveItemResult{}, Failed: []recycle.MoveItemResult{}, Unconfirmed: []recycle.MoveItemResult{}}
 
 	m.mu.Lock()
 	scan := m.scan
@@ -356,14 +356,19 @@ func (m *Manager) MoveSetupFilesToRecycleBin(itemIDs []string) (recycle.MoveResu
 			continue
 		}
 		if err := m.cfg.Bin.Move(c.item.Path); err != nil {
-			base.Reason = recycle.NotMoved(recycle.PlainReason(err))
-			result.Failed = append(result.Failed, base)
+			if recycle.IsUnconfirmed(err) {
+				base.Reason = recycle.NotConfirmed()
+				result.Unconfirmed = append(result.Unconfirmed, base)
+			} else {
+				base.Reason = recycle.NotMoved(recycle.PlainReason(err))
+				result.Failed = append(result.Failed, base)
+			}
 			continue
 		}
 		after, serr := m.cfg.FS.Snapshot(c.item.Path)
 		if serr != nil || after.Exists {
-			base.Reason = recycle.NotMoved("The Recycle Bin did not take it.")
-			result.Failed = append(result.Failed, base)
+			base.Reason = recycle.NotConfirmed()
+			result.Unconfirmed = append(result.Unconfirmed, base)
 			continue
 		}
 		m.mu.Lock()
