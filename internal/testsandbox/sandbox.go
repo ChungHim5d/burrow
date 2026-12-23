@@ -25,19 +25,27 @@ import (
 	"time"
 )
 
+// DryRunStep overrides one dry-run call by sequence number.
+type DryRunStep struct {
+	DryRunOutput string `json:"dryRunOutput"`
+	CleanList    string `json:"cleanList"`
+	DryRunExit   int    `json:"dryRunExit"`
+}
+
 // MoConfig controls the fake mo.exe. It mirrors fakemo's JSON config.
 type MoConfig struct {
-	DryRunOutput  string   `json:"dryRunOutput"`
-	CleanList     string   `json:"cleanList"`
-	DryRunExit    int      `json:"dryRunExit"`
-	HangDryRunMs  int      `json:"hangDryRunMs"`
-	RealRunOutput string   `json:"realRunOutput"`
-	RealExit      int      `json:"realExit"`
-	HangRealMs    int      `json:"hangRealMs"`
-	Garbage       bool     `json:"garbage"`
-	PidFile       string   `json:"pidFile"`
-	RealDelete    []string `json:"realDelete"`
-	RealErrorOut  string   `json:"realErrorOut"`
+	DryRunSteps   []DryRunStep `json:"dryRunSteps,omitempty"`
+	DryRunOutput  string       `json:"dryRunOutput"`
+	CleanList     string       `json:"cleanList"`
+	DryRunExit    int          `json:"dryRunExit"`
+	HangDryRunMs  int          `json:"hangDryRunMs"`
+	RealRunOutput string       `json:"realRunOutput"`
+	RealExit      int          `json:"realExit"`
+	HangRealMs    int          `json:"hangRealMs"`
+	Garbage       bool         `json:"garbage"`
+	PidFile       string       `json:"pidFile"`
+	RealDelete    []string     `json:"realDelete"`
+	RealErrorOut  string       `json:"realErrorOut"`
 }
 
 // MoCall is one recorded fake mo invocation.

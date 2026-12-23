@@ -13,19 +13,26 @@ import (
 	"time"
 )
 
+type dryRunStep struct {
+	DryRunOutput string `json:"dryRunOutput"`
+	CleanList    string `json:"cleanList"`
+	DryRunExit   int    `json:"dryRunExit"`
+}
+
 type config struct {
-	DryRunOutput  string   `json:"dryRunOutput"`
-	CleanList     string   `json:"cleanList"`
-	DryRunExit    int      `json:"dryRunExit"`
-	HangDryRunMs  int      `json:"hangDryRunMs"`
-	RealRunOutput string   `json:"realRunOutput"`
-	RealExit      int      `json:"realExit"`
-	HangRealMs    int      `json:"hangRealMs"`
-	Garbage       bool     `json:"garbage"`
-	PidFile       string   `json:"pidFile"`
-	RealDelete    []string `json:"realDelete"`
-	RealErrorOut  string   `json:"realErrorOut"`
-	DryRunCounter *int     `json:"dryRunCounter,omitempty"` // unused; kept JSON-compatible
+	DryRunSteps   []dryRunStep `json:"dryRunSteps"`
+	DryRunOutput  string       `json:"dryRunOutput"`
+	CleanList     string       `json:"cleanList"`
+	DryRunExit    int          `json:"dryRunExit"`
+	HangDryRunMs  int          `json:"hangDryRunMs"`
+	RealRunOutput string       `json:"realRunOutput"`
+	RealExit      int          `json:"realExit"`
+	HangRealMs    int          `json:"hangRealMs"`
+	Garbage       bool         `json:"garbage"`
+	PidFile       string       `json:"pidFile"`
+	RealDelete    []string     `json:"realDelete"`
+	RealErrorOut  string       `json:"realErrorOut"`
+	DryRunCounter *int         `json:"dryRunCounter,omitempty"` // unused; kept JSON-compatible
 }
 
 type logEntry struct {
@@ -184,6 +191,30 @@ func main() {
 			fmt.Fprintln(os.Stderr, "fakemo: BURROW_SANDBOX_ROOT is not set")
 			os.Exit(99)
 		}
+		// Each dry-run call may pick a step from DryRunSteps by sequence number.
+		counterPath := os.Getenv("FAKEMO_CONFIG") + ".count"
+		count := 0
+		if data, err := os.ReadFile(counterPath); err == nil {
+			_, _ = fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &count)
+		}
+		if !resolvesInside(root, counterPath) {
+			fmt.Fprintln(os.Stderr, "fakemo: counter path is outside the sandbox")
+			os.Exit(99)
+		}
+		_ = os.WriteFile(counterPath, []byte(fmt.Sprintf("%d", count+1)), 0o644)
+		if count < len(cfg.DryRunSteps) {
+			step := cfg.DryRunSteps[count]
+			if step.DryRunExit != 0 {
+				fmt.Fprintln(os.Stderr, cfg.RealErrorOut)
+				os.Exit(step.DryRunExit)
+			}
+			if step.DryRunOutput != "" {
+				cfg.DryRunOutput = step.DryRunOutput
+			}
+			if step.CleanList != "" {
+				cfg.CleanList = step.CleanList
+			}
+		}
 		if cfg.HangDryRunMs > 0 {
 			writePID(cfg.PidFile)
 			sleepMs(cfg.HangDryRunMs)
@@ -191,10 +222,6 @@ func main() {
 		if cfg.DryRunExit != 0 {
 			fmt.Fprintln(os.Stderr, cfg.RealErrorOut)
 			os.Exit(cfg.DryRunExit)
-		}
-		if cfg.Garbage {
-			fmt.Println("(((( not mole output at all ))))")
-			return
 		}
 		home := os.Getenv("USERPROFILE")
 		listPath := filepath.Join(home, ".config", "mole", "clean-list.txt")
