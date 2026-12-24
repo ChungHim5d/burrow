@@ -504,7 +504,7 @@
       else { gear.removeAttribute('aria-current'); gear.classList.remove('glass'); }
     }
     document.querySelectorAll('.menu button').forEach((b, n) => n === i ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
-    mainEl.innerHTML = `<div class="screen ${animate ? 'enter' : ''}">${pickScreen()}</div>`;
+    mainEl.innerHTML = closeBlockedScreen(ui, pickScreen(), animate);
     if (ui.section === 'disk') renderStrata();
     Glass.attach(mainEl);
     if (ui.section === 'apps') { const al = $('.applist'); if (al && ui.appListScroll) al.scrollTop = ui.appListScroll; appScrollTop = ui.appListScroll || 0; }
@@ -559,6 +559,46 @@
     t.textContent = msg; t.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 8000);
   }
+  function hideToast() {
+    clearTimeout(toastTimer);
+    const t = document.getElementById('toast');
+    if (t) t.hidden = true;
+  }
+  // Closing is refused while a clean or a Recycle Bin move runs; the backend
+  // emits one of these events with a plain message. The message stays in
+  // ui.closeMsg and is drawn at the top of every page until that run finishes.
+  // [close-blocked-events:start]
+  const CLOSE_BLOCKED_FALLBACK = {
+    'clean-close-blocked': 'Clean is still running. Burrow will stay open until it finishes.',
+    'recycle-close-blocked': 'Files are still being moved to the Recycle Bin. Wait for that to finish before closing Burrow.'
+  };
+  function closeBlockedText(msg, fallback) {
+    return (typeof msg === 'string' && msg.trim()) ? msg : fallback;
+  }
+  function closeBlockedHtml(msg) {
+    return msg ? `<div class="callout warn close-blocked" role="alert">${WARN}<div>${esc(msg)}</div></div>` : '';
+  }
+  function closeBlockedScreen(ui, inner, animate) {
+    return `<div class="screen ${animate ? 'enter' : ''}">${closeBlockedHtml(ui.closeMsg)}${inner}</div>`;
+  }
+  function wireCloseBlockedEvents(runtime, ui, hooks) {
+    Object.keys(CLOSE_BLOCKED_FALLBACK).forEach(name => {
+      runtime.EventsOn(name, msg => {
+        ui.closeMsg = closeBlockedText(msg, CLOSE_BLOCKED_FALLBACK[name]);
+        ui.closeBlockedEvent = name;
+        if (hooks && hooks.showed) hooks.showed(ui.closeMsg);
+      });
+    });
+  }
+  function clearCloseBlocked(ui, hooks, eventName) {
+    if (!ui.closeMsg) return false;
+    if (eventName && ui.closeBlockedEvent !== eventName) return false;
+    ui.closeMsg = null;
+    ui.closeBlockedEvent = null;
+    if (hooks && hooks.cleared) hooks.cleared();
+    return true;
+  }
+  // [close-blocked-events:end]
   function cleanProgress(run) {
     const started = Date.parse(run.startedAt) || Date.now();
     const places = run.places || [];
@@ -566,10 +606,10 @@
       ? `<div class="places">${places.map(p => `<div><span class="mark">${TICK}</span><span class="grow">${esc(p)}</span></div>`).join('')}</div>`
       : '<p class="small mut" style="margin:0">Places appear here as Mole reports them.</p>';
     return head('Cleaning…', 'Mole is removing the files it listed. You can keep using your PC.') +
-      `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">Mole is cleaning</span><span class="small mut" style="display:block">This cannot be cancelled and Burrow stays open until Mole finishes.</span></div></div>${ui.closeMsg ? `<div class="callout" role="status">${INFO}<div>${esc(ui.closeMsg)}</div></div>` : ''}${list}<div class="bfoot"><span>${elapsed(started)}</span><span class="small mut">No progress percentage is shown, only places Mole reports.</span></div></section>`;
+      `<section class="glass panel busy"><div class="now"><span class="spin"></span><div><span class="med">Mole is cleaning</span><span class="small mut" style="display:block">This cannot be cancelled and Burrow stays open until Mole finishes.</span></div></div>${list}<div class="bfoot"><span>${elapsed(started)}</span><span class="small mut">No progress percentage is shown, only places Mole reports.</span></div></section>`;
   }
   function cleanResult(run) {
-    if (ui.closeMsg) { ui.closeMsg = null; const tt = document.getElementById('toast'); if (tt) tt.hidden = true; }
+    clearCloseBlocked(ui, { cleared: hideToast }, 'clean-close-blocked');
     const failed = run.status !== 'ok';
     const freedKnown = run.freedBytes != null;
     const title = failed ? 'Cleaning stopped' : freedKnown ? `${size(run.freedBytes)} freed` : 'Clean finished';
@@ -831,6 +871,7 @@
         if (st.phase === 'done' && st.run && st.run.status !== 'running') {
           stopCleanPoll();
           ui.cleanShowResult = true;
+          if (clearCloseBlocked(ui, { cleared: hideToast }, 'clean-close-blocked')) draw(false);
           if (D.load.history) D.load.history = { state: 'idle', error: '' };
         }
         if (ui.section === 'clean') draw(false);
@@ -911,6 +952,8 @@
     } catch (e) {
       ui.cleanError = errText(e);
       if (ui.section === 'clean') draw(false);
+    } finally {
+      if (clearCloseBlocked(ui, { cleared: hideToast }, 'recycle-close-blocked')) draw(false);
     }
   }
   async function loadKept() {
@@ -1003,6 +1046,7 @@
       ui.leftoverSel = new Set();
       if (ui.section === 'apps') draw(false);
     } catch (e) { ui.appError = errText(e); if (ui.section === 'apps') draw(false); }
+    finally { if (clearCloseBlocked(ui, { cleared: hideToast }, 'recycle-close-blocked')) draw(false); }
   }
   function leaveAppFlow() {
     ui.appFlow = null; ui.uninstallState = null; ui.uninstallAppId = null;
@@ -1568,9 +1612,9 @@
     Glass.attach(document.body);
     // Closing is refused while a clean or a Recycle Bin move runs; say why.
     if (window.runtime && window.runtime.EventsOn) {
-      const onBlocked = fallback => msg => { const m = (typeof msg === 'string' && msg) || fallback; ui.closeMsg = m; showToast(m); if (ui.section === 'clean') draw(false); };
-      window.runtime.EventsOn('clean-close-blocked', onBlocked('Clean is still running. Burrow will stay open until it finishes.'));
-      window.runtime.EventsOn('recycle-close-blocked', onBlocked('Files are still being moved to the Recycle Bin. Wait for that to finish before closing Burrow.'));
+      wireCloseBlockedEvents(window.runtime, ui, {
+        showed: m => { showToast(m); draw(false); }
+      });
     }
     if (!BACKEND) return;
     try {

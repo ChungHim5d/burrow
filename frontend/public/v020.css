@@ -22,6 +22,8 @@ body { --warn: #8a5a00; --warn-bg: color-mix(in srgb, #d99a1e 14%, transparent);
 .callout svg { flex: none; width: 18px; height: 18px; margin-top: 1px; fill: none; stroke: var(--acc); stroke-width: 1.4; }
 .callout.warn { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-line); } .callout.warn svg { stroke: var(--warn); }
 .callout b { font-weight: 500; } .callout p { margin: 4px 0 0; color: var(--mut); } .callout ul { margin: 6px 0 0; padding-left: 18px; color: var(--mut); } .callout li + li { margin-top: 2px; }
+/* Close blocked while a clean or Recycle Bin move runs: stays at the top of every page until it finishes. Solid so scrolled text does not show through. */
+.callout.warn.close-blocked { position: sticky; top: 0; z-index: 6; background: color-mix(in srgb, var(--warn) 12%, var(--ground)); }
 
 /* Confirm dialog body */
 dialog.ask { width: 480px; }
